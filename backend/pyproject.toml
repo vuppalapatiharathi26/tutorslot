@@ -1,0 +1,41 @@
+ 
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+ 
+[project]
+name = "tutorslot-backend"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "sqlalchemy[asyncio]",
+    "asyncpg",
+    "alembic",
+    "pydantic-settings",
+    "PyJWT",
+    "passlib[bcrypt]",
+    "python-multipart",
+    "pillow",
+    "boto3",
+    "motor",
+    "redis",
+    "celery",
+    "razorpay",
+    "sentry-sdk"
+]
+ 
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "pytest-cov",
+    "httpx",
+    "ruff",
+    "black"
+]
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app*"]
+exclude = ["alembic*" , "tests*"]
