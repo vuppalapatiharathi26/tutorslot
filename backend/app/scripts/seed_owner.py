@@ -7,7 +7,6 @@ from app.core.security import hash_password
 from app.db.session import AsyncSessionLocal, engine
 logger = logging.getLogger("tutorslot.seed")
 async def seed() -> None:
-    settings = settings()
     email = settings.OWNER_EMAIL.strip().lower()
     async with AsyncSessionLocal() as session:
         async with session.begin():
