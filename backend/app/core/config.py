@@ -1,5 +1,9 @@
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
-class Settings(BaseSettings): 
+
+
+class Settings(BaseSettings):
     # Application
     APP_NAME: str = "TutorSlot"
     API_V1_PREFIX: str = "/api/v1"
@@ -55,7 +59,7 @@ class Settings(BaseSettings):
     RAZORPAY_KEY_SECRET: str = ""
     RAZORPAY_WEBHOOK_SECRET: str = ""
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=Path(__file__).resolve().parents[3] / ".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",

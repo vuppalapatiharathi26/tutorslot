@@ -19,9 +19,8 @@ target_metadata = Base.metadata  # ORM models are added in Phase 1
 
 
 def run_migrations_offline() -> None:
-    config.set_main_option("sqlalchemy.url")
     context.configure(
-        url=url,
+        url=settings.DATABASE_URL,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},

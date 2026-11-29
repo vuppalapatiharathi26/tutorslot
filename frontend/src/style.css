@@ -1,0 +1,161 @@
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  color: #23332d;
+  background: #f8f6f1;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+  font-weight: 400;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+  background:
+    radial-gradient(ellipse at 87% 20%, #e8eee1 0, transparent 38%),
+    #f8f6f1;
+}
+
+a {
+  color: inherit;
+}
+
+.page {
+  display: flex;
+  min-height: 100vh;
+  flex-direction: column;
+  padding: 34px clamp(24px, 8vw, 120px) 25px;
+}
+
+.nav,
+footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-size: 19px;
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.brand-mark {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 11px;
+  background: #285d48;
+  color: #fff;
+  font-size: 16px;
+}
+
+.nav-note,
+footer {
+  color: #69756e;
+  font-size: 13px;
+}
+
+.hero {
+  width: min(100%, 660px);
+  margin: auto 0;
+  padding: 90px 0 110px;
+}
+
+.eyebrow {
+  margin: 0 0 22px;
+  color: #477a60;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+}
+
+h1 {
+  margin: 0;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-size: clamp(52px, 8vw, 88px);
+  font-weight: 600;
+  letter-spacing: -0.07em;
+  line-height: 1.04;
+}
+
+.intro {
+  max-width: 440px;
+  margin: 24px 0 32px;
+  color: #69756e;
+  font-size: 17px;
+  line-height: 1.75;
+}
+
+.status-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 15px;
+  border: 1px solid #e1e4dc;
+  border-radius: 12px;
+  background: #fffefa;
+  color: #69756e;
+  font-size: 13px;
+}
+
+.status-card a {
+  margin-left: 12px;
+  color: #285d48;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.status-card a:hover {
+  text-decoration: underline;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d3a33a;
+}
+
+.status-dot.online {
+  background: #4b9b66;
+}
+
+.status-dot.offline {
+  background: #d15e54;
+}
+
+footer {
+  padding-top: 20px;
+  border-top: 1px solid #e4e3dc;
+}
+
+@media (max-width: 520px) {
+  .page {
+    padding: 24px;
+  }
+
+  .nav-note {
+    display: none;
+  }
+
+  .hero {
+    padding: 72px 0;
+  }
+
+  footer {
+    font-size: 11px;
+  }
+}

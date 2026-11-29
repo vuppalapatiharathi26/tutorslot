@@ -1,7 +1,7 @@
 from redis.asyncio import Redis
 
-from app.core.config import get_settings
+from app.core.config import settings
 
 
 def create_redis() -> Redis:
-    return Redis.from_url(get_settings().redis_url, decode_responses=True, socket_timeout=3)
+    return Redis.from_url(settings.REDIS_URL, decode_responses=True, socket_timeout=3)
