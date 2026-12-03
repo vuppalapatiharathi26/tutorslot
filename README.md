@@ -1,8 +1,9 @@
 # TutorSlot
 
-TutorSlot is a tutor-booking platform. This repository currently provides the
-Week 1 foundation: a FastAPI backend, PostgreSQL schema migrations, student
-registration/login/profile endpoints, and a React frontend starter.
+TutorSlot is a tutor-booking platform. The repository currently provides a
+FastAPI backend with authentication, tutor onboarding and review, tutor
+discovery and profile management, PostgreSQL migrations, and a React frontend
+starter.
 
 ## Run locally without Docker
 
@@ -72,6 +73,28 @@ The API currently supports:
 - `GET /api/v1/onboarding/me` — read the authenticated tutor's application status.
 - `GET /api/v1/owner/tutor-applications` — list pending applications as an organization owner.
 - `POST /api/v1/owner/tutor-applications/{application_id}/decision` — approve or reject an application.
+- `GET /api/v1/subjects` and `POST /api/v1/owner/subjects` — browse and manage the subject catalog.
+- `GET /api/v1/tutors` and `GET /api/v1/tutors/{tutor_id}` — discover published tutor profiles.
+- `GET /api/v1/tutors/me` and `PATCH /api/v1/tutors/me` — read or update the authenticated tutor's profile.
+- `PUT /api/v1/tutors/me/subjects` — replace the authenticated tutor's subject list.
+- `GET /api/v1/tutors/me/availability` and `PUT /api/v1/tutors/me/availability` — read or replace weekly availability.
+- `GET /api/v1/tutors/me/availability/exceptions` — list date-specific schedule overrides.
+- `PUT`/`DELETE /api/v1/tutors/me/availability/exceptions/{local_date}` — add or remove a closed date or replacement schedule.
+- `GET /api/v1/tutors/{tutor_id}/slots` — find candidate slots for 30-, 60-, or 90-minute lessons.
+- `POST /api/v1/bookings/holds` — a student places a 10-minute hold on an available slot; send an `Idempotency-Key` header.
+- `GET /api/v1/bookings/me` — a student or tutor lists their own bookings and holds.
+
+Tutor profiles are private until an organization owner approves the application
+and the tutor publishes their profile. Public tutor discovery only returns
+approved, published profiles. Weekly availability is entered in the tutor's
+account timezone (weekdays are Monday=0 through Sunday=6); weekly schedule
+updates replace the existing windows. One-off date overrides replace that
+day's weekly schedule, and deleting an override restores the weekly schedule.
+Slot search returns UTC timestamps, uses 30-minute start increments, and
+applies the configured minimum notice and booking horizon. It excludes active
+booking holds and confirmed bookings. Booking holds snapshot the tutor's rate,
+expire after the configured hold period, and are protected against overlapping
+tutor/student bookings by PostgreSQL constraints.
 
 Tutor registration returns a short-lived bearer access token. In `/docs`, click
 **Authorize** and enter that token to call protected tutor endpoints. The owner
@@ -95,6 +118,6 @@ the frontend.
 
 No cloud deployment provider, production domain, or deployment credentials are
 configured in this repository. Before a public deployment, configure
-production-grade secrets and managed services. Payment processing,
-refresh-token rotation, tutor reapplication, and the complete booking workflow
-are not yet exposed as an end-to-end product flow.
+production-grade secrets and managed services. Payment order/webhook
+confirmation, cancellation/refunds, refresh-token rotation, and tutor
+reapplication are not yet exposed as an end-to-end product flow.

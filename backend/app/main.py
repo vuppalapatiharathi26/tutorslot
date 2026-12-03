@@ -7,8 +7,11 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.health import router as health_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.bookings import router as bookings_router
 from app.api.v1.onboarding import router as onboarding_router
 from app.api.v1.owner import router as owner_router
+from app.api.v1.slots import router as slots_router
+from app.api.v1.tutors import router as tutors_router
 from app.core.config import settings
 from app.core.errors import register_error_handlers
 from app.core.logging import setup_logging
@@ -49,8 +52,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(auth_router, prefix=settings.API_V1_PREFIX)
+app.include_router(bookings_router, prefix=settings.API_V1_PREFIX)
 app.include_router(onboarding_router, prefix=settings.API_V1_PREFIX)
 app.include_router(owner_router, prefix=settings.API_V1_PREFIX)
+app.include_router(tutors_router, prefix=settings.API_V1_PREFIX)
+app.include_router(slots_router, prefix=settings.API_V1_PREFIX)
 app.include_router(health_router)
 register_error_handlers(app)
 
@@ -63,7 +69,9 @@ async def request_id_middleware(request: Request, call_next):
     try:
         response = await call_next(request)
     except Exception:
-        logger.exception("Unhandled application error", extra={"request_id": request_id})
+        logger.exception(
+            "Unhandled application error", extra={"request_id": request_id}
+        )
         raise
     response.headers["X-Request-ID"] = request_id
     logger.info("Request completed", extra={"request_id": request_id})

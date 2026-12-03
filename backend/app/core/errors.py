@@ -1,5 +1,5 @@
- 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 class AppError(Exception):
@@ -15,8 +15,8 @@ class AppError(Exception):
         self.status_code = status_code
         self.details = details or {}
         super().__init__(message)
- 
- 
+
+
 class SlotTakenError(AppError):
     def __init__(self):
         super().__init__(
@@ -24,8 +24,8 @@ class SlotTakenError(AppError):
             "This slot was just booked.",
             409,
         )
- 
- 
+
+
 class StudentBusyError(AppError):
     def __init__(self):
         super().__init__(
@@ -33,8 +33,8 @@ class StudentBusyError(AppError):
             "The student already has a class at that time.",
             409,
         )
- 
- 
+
+
 class OutsideAvailabilityError(AppError):
     def __init__(self):
         super().__init__(
@@ -42,8 +42,8 @@ class OutsideAvailabilityError(AppError):
             "Slot is not inside the tutor's availability.",
             400,
         )
- 
- 
+
+
 class TooSoonError(AppError):
     def __init__(self):
         super().__init__(
@@ -51,8 +51,8 @@ class TooSoonError(AppError):
             "Booking must start at least 2 hours from now.",
             400,
         )
- 
- 
+
+
 class TooFarError(AppError):
     def __init__(self):
         super().__init__(
@@ -60,8 +60,8 @@ class TooFarError(AppError):
             "Booking cannot be more than 30 days ahead.",
             400,
         )
- 
- 
+
+
 class TutorNotActiveError(AppError):
     def __init__(self):
         super().__init__(
@@ -69,8 +69,8 @@ class TutorNotActiveError(AppError):
             "Tutor is not approved, published, or is suspended.",
             409,
         )
- 
- 
+
+
 class HoldExpiredError(AppError):
     def __init__(self):
         super().__init__(
@@ -78,8 +78,8 @@ class HoldExpiredError(AppError):
             "The payment hold has expired.",
             409,
         )
- 
- 
+
+
 class TimeOffConflictError(AppError):
     def __init__(self, details=None):
         super().__init__(
@@ -88,8 +88,8 @@ class TimeOffConflictError(AppError):
             409,
             details,
         )
- 
- 
+
+
 class ReapplyLockedError(AppError):
     def __init__(self, details=None):
         super().__init__(
@@ -98,8 +98,8 @@ class ReapplyLockedError(AppError):
             403,
             details,
         )
- 
- 
+
+
 class ApplicationNotPendingError(AppError):
     def __init__(self):
         super().__init__(
@@ -107,8 +107,8 @@ class ApplicationNotPendingError(AppError):
             "The application has already been decided.",
             409,
         )
- 
- 
+
+
 class NoteRequiredError(AppError):
     def __init__(self):
         super().__init__(
@@ -116,8 +116,8 @@ class NoteRequiredError(AppError):
             "A reason of at least 10 characters is required.",
             422,
         )
- 
- 
+
+
 class ChoiceClosedError(AppError):
     def __init__(self):
         super().__init__(
@@ -125,8 +125,8 @@ class ChoiceClosedError(AppError):
             "The 7-day refund or credit choice window has passed.",
             409,
         )
- 
- 
+
+
 class CreditExpiredError(AppError):
     def __init__(self):
         super().__init__(
@@ -134,8 +134,8 @@ class CreditExpiredError(AppError):
             "This credit has expired.",
             409,
         )
- 
- 
+
+
 class InvalidFileError(AppError):
     def __init__(self):
         super().__init__(
@@ -143,8 +143,8 @@ class InvalidFileError(AppError):
             "File must be a valid JPEG or PNG no larger than 5 MB.",
             400,
         )
- 
- 
+
+
 class RateLimitedError(AppError):
     def __init__(self):
         super().__init__(
@@ -152,10 +152,10 @@ class RateLimitedError(AppError):
             "Too many requests. Please try again later.",
             429,
         )
- 
- 
+
+
 def register_error_handlers(app: FastAPI):
- 
+
     @app.exception_handler(AppError)
     async def app_error_handler(
         request: Request,
@@ -171,12 +171,16 @@ def register_error_handlers(app: FastAPI):
                 }
             },
         )
- 
+
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(
         request: Request,
         exc: RequestValidationError,
     ):
+        errors = [
+            {key: value for key, value in error.items() if key != "ctx"}
+            for error in exc.errors()
+        ]
         return JSONResponse(
             status_code=422,
             content={
@@ -184,7 +188,7 @@ def register_error_handlers(app: FastAPI):
                     "code": "VALIDATION_ERROR",
                     "message": "Request validation failed.",
                     "details": {
-                        "errors": exc.errors(),
+                        "errors": jsonable_encoder(errors),
                     },
                 }
             },
