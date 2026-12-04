@@ -28,6 +28,15 @@ class BookingResponse(BaseModel):
     hourly_rate_paise: int
     amount_due_paise: int
     status: Literal["pending_payment", "confirmed", "expired", "cancelled"]
+    payment_status: Literal[
+        "unpaid",
+        "order_created",
+        "paid",
+        "refund_required",
+        "refund_pending",
+        "refunded",
+    ] = "unpaid"
+    cancellation_reason: str | None = None
     hold_expires_at: datetime | None
     created_at: datetime
 

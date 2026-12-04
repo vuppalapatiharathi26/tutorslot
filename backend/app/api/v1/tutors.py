@@ -183,6 +183,11 @@ async def update_my_tutor_profile(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tutor profile not found",
         )
+    if tutor["status"] == "suspended":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your tutor account is suspended; profile changes are disabled",
+        )
     if data.is_published is True and tutor["status"] != "active":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -211,24 +216,34 @@ async def update_my_tutor_subjects(
     current_user: CurrentUser = Depends(require_role("tutor")),
     session: AsyncSession = Depends(get_db),
 ):
-    tutor_id = (
-        await session.execute(
-            text(
-                """
-                SELECT id
+    tutor = (
+        (
+            await session.execute(
+                text(
+                    """
+                SELECT id, status
                 FROM tutors
                 WHERE user_id = :user_id
                 FOR UPDATE
             """
-            ),
-            {"user_id": current_user.id},
+                ),
+                {"user_id": current_user.id},
+            )
         )
-    ).scalar_one_or_none()
-    if tutor_id is None:
+        .mappings()
+        .one_or_none()
+    )
+    if tutor is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tutor profile not found",
         )
+    if tutor["status"] == "suspended":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your tutor account is suspended; subject changes are disabled",
+        )
+    tutor_id = tutor["id"]
 
     if data.subject_ids:
         result = await session.execute(

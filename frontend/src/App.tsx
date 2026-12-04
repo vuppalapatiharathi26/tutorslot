@@ -7,7 +7,7 @@ import TutorWorkspace from "./pages/TutorWorkspace";
 import type { UserProfile } from "./types";
 
 type ApiStatus = "checking" | "online" | "offline";
-type OwnerView = "applications" | "payments" | "subjects";
+type OwnerView = "applications" | "tutors" | "payments" | "subjects";
 
 const TOKEN_KEY = "tutorslot.access_token";
 

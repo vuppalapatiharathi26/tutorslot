@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { apiRequest, getErrorMessage } from "../api";
 import type { TutorApplication } from "../types";
 
-type OwnerView = "applications" | "payments" | "subjects";
+type OwnerView = "applications" | "tutors" | "payments" | "subjects";
 
 interface OwnerWorkspaceProps {
   token: string;
@@ -25,6 +25,28 @@ interface Subject {
   name: string;
 }
 
+interface OwnerTutor {
+  tutor_id: string;
+  full_name: string;
+  email: string;
+  tutor_status: "pending" | "active" | "rejected" | "suspended";
+  is_published: boolean;
+  pending_refunds: number;
+  pending_emails: number;
+}
+
+interface TutorStatusChangeResult {
+  tutor_id: string;
+  tutor_status: "active" | "suspended";
+  is_published: boolean;
+  cancelled_lessons: number;
+  released_holds: number;
+  refunds_requested: number;
+  refunds_failed: number;
+  emails_sent: number;
+  emails_failed: number;
+}
+
 function formatDate(value: string): string {
   return new Intl.DateTimeFormat(undefined, {
     dateStyle: "medium",
@@ -38,10 +60,12 @@ export default function OwnerWorkspace({
   onViewChange,
 }: OwnerWorkspaceProps) {
   const [applications, setApplications] = useState<TutorApplication[]>([]);
+  const [tutors, setTutors] = useState<OwnerTutor[]>([]);
   const [paymentReviews, setPaymentReviews] = useState<PaymentReviewItem[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [subjectName, setSubjectName] = useState("");
   const [rejectionNotes, setRejectionNotes] = useState<Record<string, string>>({});
+  const [suspensionReasons, setSuspensionReasons] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
@@ -52,6 +76,8 @@ export default function OwnerWorkspace({
       setApplications(
         await apiRequest<TutorApplication[]>("/owner/tutor-applications", { token }),
       );
+    } else if (activeView === "tutors") {
+      setTutors(await apiRequest<OwnerTutor[]>("/owner/tutors", { token }));
     } else if (activeView === "payments") {
       setPaymentReviews(
         await apiRequest<PaymentReviewItem[]>("/owner/payments/review", { token }),
@@ -103,6 +129,96 @@ export default function OwnerWorkspace({
     }
   }
 
+  async function suspendTutor(tutor: OwnerTutor) {
+    if (
+      !window.confirm(
+        `Suspend ${tutor.full_name}? Future confirmed lessons will be cancelled and full refunds requested. Unpaid holds will be released.`,
+      )
+    ) {
+      return;
+    }
+    setWorking(true);
+    setError("");
+    setMessage("");
+    try {
+      const reason = suspensionReasons[tutor.tutor_id]?.trim() ?? "";
+      if (reason.length < 10) {
+        throw new Error("Provide a suspension reason of at least 10 characters.");
+      }
+      const result = await apiRequest<TutorStatusChangeResult>(
+        `/owner/tutors/${tutor.tutor_id}/suspend`,
+        {
+          method: "POST",
+          token,
+          body: { reason },
+        },
+      );
+      setMessage(
+        `Tutor suspended. ${result.cancelled_lessons} future lesson(s) cancelled; ` +
+          `${result.refunds_requested} refund(s) requested; ` +
+          `${result.emails_sent} email(s) sent; ` +
+          `${result.refunds_failed} refund(s) and ${result.emails_failed} email(s) need retry.`,
+      );
+      await loadCurrentView();
+    } catch (suspensionError: unknown) {
+      setError(getErrorMessage(suspensionError));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function reinstateTutor(tutor: OwnerTutor) {
+    setWorking(true);
+    setError("");
+    setMessage("");
+    try {
+      await apiRequest<TutorStatusChangeResult>(
+        `/owner/tutors/${tutor.tutor_id}/reinstate`,
+        { method: "POST", token },
+      );
+      setMessage("Tutor account reinstated. Their profile remains unpublished until republished.");
+      await loadCurrentView();
+    } catch (reinstatementError: unknown) {
+      setError(getErrorMessage(reinstatementError));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function retryTutorOperation(
+    tutor: OwnerTutor,
+    operation: "refunds" | "notifications",
+  ) {
+    setWorking(true);
+    setError("");
+    setMessage("");
+    try {
+      if (operation === "refunds") {
+        const result = await apiRequest<TutorStatusChangeResult>(
+          `/owner/tutors/${tutor.tutor_id}/refunds/retry`,
+          { method: "POST", token },
+        );
+        setMessage(
+          `${result.refunds_requested} refund retry(ies) attempted; ` +
+            `${result.refunds_failed} still need attention.`,
+        );
+      } else {
+        const result = await apiRequest<{ attempted: number; sent: number; failed: number }>(
+          `/owner/tutors/${tutor.tutor_id}/notifications/retry`,
+          { method: "POST", token },
+        );
+        setMessage(
+          `${result.sent} email(s) sent; ${result.failed} still failed.`,
+        );
+      }
+      await loadCurrentView();
+    } catch (retryError: unknown) {
+      setError(getErrorMessage(retryError));
+    } finally {
+      setWorking(false);
+    }
+  }
+
   async function createSubject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setWorking(true);
@@ -141,6 +257,9 @@ export default function OwnerWorkspace({
       <nav className="workspace-tabs" aria-label="Owner workspace">
         <button className={activeView === "applications" ? "selected" : ""} onClick={() => onViewChange("applications")}>
           Tutor applications
+        </button>
+        <button className={activeView === "tutors" ? "selected" : ""} onClick={() => onViewChange("tutors")}>
+          Tutor accounts
         </button>
         <button className={activeView === "payments" ? "selected" : ""} onClick={() => onViewChange("payments")}>
           Payment review
@@ -203,6 +322,116 @@ export default function OwnerWorkspace({
                       Approve tutor
                     </button>
                   </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : activeView === "tutors" ? (
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <span className="section-kicker">ACCOUNT MANAGEMENT</span>
+              <h2>Tutor accounts</h2>
+            </div>
+            <span className="count-badge">{tutors.length}</span>
+          </div>
+          {tutors.length === 0 ? (
+            <p className="empty-state">There are no tutor accounts in your organization.</p>
+          ) : (
+            <div className="application-list">
+              {tutors.map((tutor) => (
+                <article className="application-card owner-tutor-card" key={tutor.tutor_id}>
+                  <div className="application-card-heading">
+                    <div className="tutor-avatar" aria-hidden="true">
+                      {tutor.full_name.slice(0, 1).toUpperCase()}
+                    </div>
+                    <div>
+                      <h3>{tutor.full_name}</h3>
+                      <span>{tutor.email}</span>
+                    </div>
+                    <span className={`status-label ${tutor.tutor_status}`}>
+                      {tutor.tutor_status}
+                    </span>
+                  </div>
+                  {tutor.tutor_status === "active" ? (
+                    <>
+                      <p className="field-hint">
+                        Suspension hides the profile, cancels upcoming confirmed lessons,
+                        releases unpaid holds, requests full refunds, and emails affected
+                        users. Past lessons are unchanged.
+                      </p>
+                      <label>
+                        Suspension reason
+                        <textarea
+                          minLength={10}
+                          onChange={(event) =>
+                            setSuspensionReasons((current) => ({
+                              ...current,
+                              [tutor.tutor_id]: event.target.value,
+                            }))
+                          }
+                          required
+                          rows={2}
+                          value={suspensionReasons[tutor.tutor_id] ?? ""}
+                        />
+                      </label>
+                      <button
+                        className="button button-secondary"
+                        disabled={
+                          working ||
+                          (suspensionReasons[tutor.tutor_id]?.trim().length ?? 0) < 10
+                        }
+                        onClick={() => void suspendTutor(tutor)}
+                        type="button"
+                      >
+                        Suspend tutor
+                      </button>
+                    </>
+                  ) : tutor.tutor_status === "suspended" ? (
+                    <>
+                      <p className="field-hint">
+                        Tutor access is suspended. Cancelled lessons stay cancelled after
+                        reinstatement; the profile must be republished separately.
+                      </p>
+                      <button
+                        className="button button-primary"
+                        disabled={working}
+                        onClick={() => void reinstateTutor(tutor)}
+                        type="button"
+                      >
+                        Reinstate tutor
+                      </button>
+                    </>
+                  ) : (
+                    <p className="field-hint">
+                      Only active tutors can be suspended. Application status: {tutor.tutor_status}.
+                    </p>
+                  )}
+                  {(tutor.pending_refunds > 0 || tutor.pending_emails > 0) && (
+                    <div className="actions-row">
+                      {tutor.pending_refunds > 0 && (
+                        <button
+                          className="button button-secondary"
+                          disabled={working}
+                          onClick={() => void retryTutorOperation(tutor, "refunds")}
+                          type="button"
+                        >
+                          Retry {tutor.pending_refunds} refund(s)
+                        </button>
+                      )}
+                      {tutor.pending_emails > 0 && (
+                        <button
+                          className="button button-secondary"
+                          disabled={working}
+                          onClick={() => void retryTutorOperation(tutor, "notifications")}
+                          type="button"
+                        >
+                          Retry {tutor.pending_emails} email(s)
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </article>
               ))}
             </div>

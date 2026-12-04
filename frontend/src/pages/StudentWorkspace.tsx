@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { apiRequest, getErrorMessage } from "../api";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { ApiError, apiRequest, getErrorMessage } from "../api";
 import type {
   Booking,
   BookingList,
@@ -23,8 +23,14 @@ interface RazorpayOptions {
   description: string;
   order_id: string;
   prefill: { name: string; email: string };
-  handler: () => void;
+  handler: (response: RazorpaySuccessResponse) => void;
   modal: { ondismiss: () => void };
+}
+
+interface RazorpaySuccessResponse {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
 }
 
 interface RazorpayInstance {
@@ -90,6 +96,9 @@ export default function StudentWorkspace({
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [selectedTutor, setSelectedTutor] = useState<TutorProfile | null>(null);
+  const [profileDetail, setProfileDetail] = useState<TutorProfile | null>(null);
+  const [profileDetailLoading, setProfileDetailLoading] = useState(false);
+  const profileDetailRequestId = useRef(0);
   const [slots, setSlots] = useState<Slot[]>([]);
   const [selectedSlot, setSelectedSlot] = useState<Slot | null>(null);
   const [search, setSearch] = useState("");
@@ -100,15 +109,57 @@ export default function StudentWorkspace({
   const [slotTimezone, setSlotTimezone] = useState(user.timezone);
   const [activeBooking, setActiveBooking] = useState<Booking | null>(null);
   const [paymentOrder, setPaymentOrder] = useState<PaymentOrder | null>(null);
+  const [checkoutResponse, setCheckoutResponse] =
+    useState<RazorpaySuccessResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [showBookings, setShowBookings] = useState(false);
 
-  async function loadBookings() {
+  async function loadBookings(restorePending = false) {
     const result = await apiRequest<BookingList>("/bookings/me", { token });
     setBookings(result.bookings);
+    setActiveBooking((current) => {
+      const currentBooking = current
+        ? result.bookings.find((booking) => booking.id === current.id)
+        : undefined;
+      if (currentBooking?.status === "pending_payment") return currentBooking;
+      if (restorePending) {
+        return (
+          result.bookings.find(
+            (booking) =>
+              booking.status === "pending_payment" &&
+              booking.hold_expires_at !== null &&
+              new Date(booking.hold_expires_at).getTime() > Date.now(),
+          ) ?? null
+        );
+      }
+      return null;
+    });
+  }
+
+  function resumeBooking(booking: Booking) {
+    setActiveBooking(booking);
+    setPaymentOrder(null);
+    setCheckoutResponse(null);
+    setShowBookings(false);
+    setError("");
+    setMessage("Resume payment before this booking hold expires.");
+  }
+
+  async function findAnotherTime(booking: Booking) {
+    const tutor = tutors.find((item) => item.tutor_id === booking.tutor_id);
+    if (!tutor) {
+      setShowBookings(false);
+      setError("This tutor is no longer available. Choose another tutor to book a lesson.");
+      return;
+    }
+    setShowBookings(false);
+    setActiveBooking(null);
+    setPaymentOrder(null);
+    setCheckoutResponse(null);
+    await searchSlots(tutor);
   }
 
   async function loadDirectory() {
@@ -122,7 +173,7 @@ export default function StudentWorkspace({
 
   useEffect(() => {
     let active = true;
-    Promise.all([loadDirectory(), loadBookings()])
+    Promise.all([loadDirectory(), loadBookings(true)])
       .catch((loadError: unknown) => {
         if (active) setError(getErrorMessage(loadError));
       })
@@ -178,6 +229,33 @@ export default function StudentWorkspace({
     }
   }
 
+  async function viewTutorProfile(tutorId: string) {
+    const requestId = ++profileDetailRequestId.current;
+    setProfileDetail(null);
+    setProfileDetailLoading(true);
+    setError("");
+    try {
+      const profile = await apiRequest<TutorProfile>(`/tutors/${tutorId}`);
+      if (profileDetailRequestId.current === requestId) {
+        setProfileDetail(profile);
+      }
+    } catch (profileError: unknown) {
+      if (profileDetailRequestId.current === requestId) {
+        setError(getErrorMessage(profileError));
+      }
+    } finally {
+      if (profileDetailRequestId.current === requestId) {
+        setProfileDetailLoading(false);
+      }
+    }
+  }
+
+  function closeTutorProfile() {
+    profileDetailRequestId.current += 1;
+    setProfileDetail(null);
+    setProfileDetailLoading(false);
+  }
+
   async function createHold() {
     if (!selectedTutor || !selectedSlot) return;
     setWorking(true);
@@ -196,6 +274,7 @@ export default function StudentWorkspace({
       });
       setActiveBooking(result);
       setPaymentOrder(null);
+      setCheckoutResponse(null);
       await loadBookings();
       setMessage("Your lesson time is held for 10 minutes. Create a payment order to continue.");
     } catch (holdError: unknown) {
@@ -215,9 +294,82 @@ export default function StudentWorkspace({
         { method: "POST", token },
       );
       setPaymentOrder(order);
+      setCheckoutResponse(null);
       setMessage("Secure payment order created. Complete payment before the hold expires.");
     } catch (paymentError: unknown) {
-      setError(getErrorMessage(paymentError));
+      if (paymentError instanceof ApiError && paymentError.status === 409) {
+        setActiveBooking(null);
+        setPaymentOrder(null);
+        setMessage("This booking hold has expired or is no longer awaiting payment. Refresh your lessons and choose another available time.");
+        await loadBookings().catch((loadError: unknown) =>
+          setError(getErrorMessage(loadError)),
+        );
+      } else {
+        setError(getErrorMessage(paymentError));
+      }
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function verifyCheckoutPayment(response: RazorpaySuccessResponse) {
+    if (!activeBooking) return;
+    setCheckoutResponse(response);
+    setWorking(true);
+    setError("");
+    setMessage("Verifying your payment and confirming the lesson…");
+    try {
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        const result = await apiRequest<{
+          booking_id: string;
+          booking_status: string;
+          payment_status: string;
+          outcome: "pending" | "confirmed" | "expired" | "refund_review";
+        }>(`/bookings/${activeBooking.id}/verify-payment`, {
+          method: "POST",
+          token,
+          body: response,
+        });
+
+        if (result.outcome === "confirmed") {
+          setCheckoutResponse(null);
+          setActiveBooking(null);
+          setPaymentOrder(null);
+          await loadBookings();
+          setMessage("Payment verified — your lesson is booked successfully.");
+          return;
+        }
+        if (result.outcome === "refund_review") {
+          setCheckoutResponse(null);
+          setActiveBooking(null);
+          setPaymentOrder(null);
+          await loadBookings();
+          setMessage(
+            result.payment_status === "refund_pending"
+              ? "Payment was captured after the tutor suspension cancellation. A full refund was requested; check My lessons for updates."
+              : result.payment_status === "refunded"
+                ? "The cancelled lesson's payment has been refunded."
+                : "Payment was captured after the booking ended and needs owner refund follow-up; the lesson is not confirmed.",
+          );
+          return;
+        }
+        if (result.outcome === "expired") {
+          setCheckoutResponse(null);
+          setActiveBooking(null);
+          setPaymentOrder(null);
+          await loadBookings();
+          setMessage("The booking hold expired before payment was captured. Choose another available lesson time.");
+          return;
+        }
+        if (attempt < 5) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 2000));
+        }
+      }
+      setMessage("Razorpay has not confirmed capture yet. Use Check payment status to retry shortly; your lesson is not confirmed until verification completes.");
+    } catch (verificationError: unknown) {
+      setError(
+        `We could not verify the payment yet. Your payment is not marked as a confirmed lesson. ${getErrorMessage(verificationError)}`,
+      );
     } finally {
       setWorking(false);
     }
@@ -238,13 +390,8 @@ export default function StudentWorkspace({
         description: "Tutor lesson",
         order_id: paymentOrder.order_id,
         prefill: { name: user.full_name, email: user.email },
-        handler: () => {
-          setMessage(
-            "Payment submitted. The booking becomes confirmed only after the backend verifies Razorpay’s webhook. Refresh lessons in a moment.",
-          );
-          void loadBookings().catch((loadError: unknown) =>
-            setError(getErrorMessage(loadError)),
-          );
+        handler: (response) => {
+          void verifyCheckoutPayment(response);
         },
         modal: {
           ondismiss: () => setMessage("Checkout closed. Your hold may still be active."),
@@ -296,7 +443,6 @@ export default function StudentWorkspace({
           <h1>Find a tutor. Book a lesson.</h1>
           <p>Browse published tutor profiles and book an available time.</p>
         </div>
-        <p className="field-hint">Available times are shown in {slotTimezone}.</p>
         <button
           className="button button-secondary"
           onClick={() => setShowBookings((shown) => !shown)}
@@ -328,12 +474,57 @@ export default function StudentWorkspace({
                 <article className="booking-row" key={booking.id}>
                   <div>
                     <strong>{formatDateTime(booking.starts_at, user.timezone)}</strong>
-                    <span>{booking.duration_minutes} min · Tutor {booking.tutor_id.slice(0, 8)}</span>
+                    <span>
+                      {booking.duration_minutes} min ·{" "}
+                      {tutors.find((tutor) => tutor.tutor_id === booking.tutor_id)?.full_name ??
+                        `Tutor ${booking.tutor_id.slice(0, 8)}`}
+                    </span>
                   </div>
                   <div className="booking-meta">
                     <strong>{formatRupees(booking.amount_due_paise)}</strong>
                     <span className={`status-label ${booking.status}`}>{booking.status.replace("_", " ")}</span>
                   </div>
+                  {booking.status === "cancelled" && booking.cancellation_reason && (
+                    <p className="booking-cancellation">
+                      Class cancelled: {booking.cancellation_reason}
+                      {booking.payment_status === "refund_pending" &&
+                        " · Full refund requested; bank processing may take time."}
+                      {booking.payment_status === "refunded" &&
+                        " · Full refund processed."}
+                      {booking.payment_status === "refund_required" &&
+                        " · Refund needs follow-up; the organization owner has been notified."}
+                    </p>
+                  )}
+                  {booking.status === "pending_payment" && (
+                    <div className="booking-actions">
+                      {booking.hold_expires_at &&
+                      new Date(booking.hold_expires_at).getTime() > Date.now() ? (
+                        <button
+                          className="button button-primary"
+                          onClick={() => resumeBooking(booking)}
+                          type="button"
+                        >
+                          Continue payment
+                        </button>
+                      ) : (
+                        <span className="field-hint">
+                          Hold expired. Find another time to book.
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {booking.status === "expired" && (
+                    <div className="booking-actions">
+                      <button
+                        className="button button-secondary"
+                        disabled={working}
+                        onClick={() => void findAnotherTime(booking)}
+                        type="button"
+                      >
+                        Find another time
+                      </button>
+                    </div>
+                  )}
                 </article>
               ))}
             </div>
@@ -386,9 +577,19 @@ export default function StudentWorkspace({
                   <p className="tutor-bio">{tutor.bio}</p>
                   <div className="tutor-card-footer">
                     <span className="rate">{formatRupees(tutor.hourly_rate_paise)} <small>/ hour</small></span>
-                    <button className="button button-secondary" onClick={() => void searchSlots(tutor)} disabled={working}>
-                      View times
-                    </button>
+                    <div className="tutor-card-actions">
+                      <button
+                        className="button button-quiet"
+                        onClick={() => void viewTutorProfile(tutor.tutor_id)}
+                        disabled={profileDetailLoading}
+                        type="button"
+                      >
+                        View profile
+                      </button>
+                      <button className="button button-secondary" onClick={() => void searchSlots(tutor)} disabled={working}>
+                        View times
+                      </button>
+                    </div>
                   </div>
                   {tutor.rating_avg !== null && (
                     <span className="rating">★ {tutor.rating_avg.toFixed(1)} ({tutor.rating_count})</span>
@@ -429,6 +630,7 @@ export default function StudentWorkspace({
                         ))}
                         {slots.length === 0 && <span className="field-hint">Search a date range to see open lesson times.</span>}
                       </div>
+                      <p className="field-hint">Available times are shown in {slotTimezone}.</p>
                       {selectedSlot && (
                         <div className="hold-action">
                           <span>{duration} minutes · {formatRupees(Math.round(tutor.hourly_rate_paise * duration / 60))}</span>
@@ -446,7 +648,7 @@ export default function StudentWorkspace({
         </>
       )}
 
-      {activeBooking && !showBookings && (
+      {activeBooking && (
         <section className="payment-panel">
           <div>
             <span className="section-kicker">10-MINUTE HOLD</span>
@@ -460,12 +662,95 @@ export default function StudentWorkspace({
             <button className="button button-primary" onClick={() => void createPaymentOrder()} disabled={working}>
               Create payment order
             </button>
+          ) : checkoutResponse ? (
+            <button
+              className="button button-primary"
+              onClick={() => void verifyCheckoutPayment(checkoutResponse)}
+              disabled={working}
+            >
+              {working ? "Checking payment…" : "Check payment status"}
+            </button>
           ) : (
             <button className="button button-primary" onClick={() => void openCheckout()} disabled={working}>
               {working ? "Opening checkout…" : "Pay with Razorpay"}
             </button>
           )}
         </section>
+      )}
+
+      {(profileDetailLoading || profileDetail) && (
+        <div
+          className="profile-modal-backdrop"
+          onClick={closeTutorProfile}
+          role="presentation"
+        >
+          <section
+            aria-labelledby="student-tutor-profile-title"
+            aria-modal="true"
+            className="profile-modal"
+            onClick={(event) => event.stopPropagation()}
+            role="dialog"
+          >
+            <div className="profile-modal-heading">
+              <div>
+                <span className="section-kicker">TUTOR PROFILE</span>
+                <h2 id="student-tutor-profile-title">
+                  {profileDetail?.full_name ?? "Loading profile…"}
+                </h2>
+              </div>
+              <button
+                aria-label="Close tutor profile"
+                className="icon-button"
+                onClick={closeTutorProfile}
+                type="button"
+              >
+                ×
+              </button>
+            </div>
+            {profileDetailLoading ? (
+              <p className="empty-state">Loading the latest tutor details…</p>
+            ) : profileDetail ? (
+              <>
+                <p className="profile-modal-headline">{profileDetail.headline}</p>
+                <p className="profile-modal-bio">{profileDetail.bio}</p>
+                <dl className="profile-detail-grid">
+                  <div>
+                    <dt>Hourly rate</dt>
+                    <dd>{formatRupees(profileDetail.hourly_rate_paise)}</dd>
+                  </div>
+                  <div>
+                    <dt>Experience</dt>
+                    <dd>
+                      {profileDetail.experience_years === null
+                        ? "Not provided"
+                        : `${profileDetail.experience_years} years`}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Languages</dt>
+                    <dd>{profileDetail.languages.length ? profileDetail.languages.join(", ") : "Not provided"}</dd>
+                  </div>
+                  <div>
+                    <dt>Qualifications</dt>
+                    <dd>{profileDetail.qualifications || "Not provided"}</dd>
+                  </div>
+                  <div>
+                    <dt>Rating</dt>
+                    <dd>
+                      {profileDetail.rating_avg === null
+                        ? "No reviews yet"
+                        : `${profileDetail.rating_avg.toFixed(1)} (${profileDetail.rating_count} reviews)`}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Subjects</dt>
+                    <dd>{profileDetail.subjects.length ? profileDetail.subjects.join(", ") : "Not provided"}</dd>
+                  </div>
+                </dl>
+              </>
+            ) : null}
+          </section>
+        </div>
       )}
     </main>
   );

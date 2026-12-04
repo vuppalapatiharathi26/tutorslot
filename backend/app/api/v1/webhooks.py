@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.deps import get_db
 from app.schemas.payments import PaymentWebhookResponse
 from app.services.payments import verify_webhook_signature, webhook_configured
+from app.services.refunds import request_booking_refund
 
 router = APIRouter(prefix="/webhooks", tags=["Payment webhooks"])
 
@@ -16,6 +17,13 @@ router = APIRouter(prefix="/webhooks", tags=["Payment webhooks"])
 def _payment_entity(payload: dict):
     try:
         return payload["payload"]["payment"]["entity"]
+    except (KeyError, TypeError):
+        return None
+
+
+def _refund_entity(payload: dict):
+    try:
+        return payload["payload"]["refund"]["entity"]
     except (KeyError, TypeError):
         return None
 
@@ -62,16 +70,14 @@ async def handle_razorpay_webhook(
         )
 
     event_insert = await session.execute(
-        text(
-            """
+        text("""
             INSERT INTO payment_webhook_events (
                 provider_event_id, event_type, payload_sha256
             )
             VALUES (:event_id, :event_type, :payload_sha256)
             ON CONFLICT (provider_event_id) DO NOTHING
             RETURNING id
-        """
-        ),
+        """),
         {
             "event_id": event_id,
             "event_type": event_type,
@@ -86,6 +92,7 @@ async def handle_razorpay_webhook(
     outcome = "ignored"
     booking_id = None
     payment_id = None
+    refund_request = None
     if event_type == "payment.captured":
         payment = _payment_entity(payload)
         if not isinstance(payment, dict):
@@ -113,15 +120,13 @@ async def handle_razorpay_webhook(
         booking = (
             (
                 await session.execute(
-                    text(
-                        """
+                    text("""
                     SELECT id, amount_due_paise, status, payment_status,
-                           payment_id, hold_expires_at
+                           payment_id, hold_expires_at, cancellation_code
                     FROM bookings
                     WHERE payment_order_id = :order_id
                     FOR UPDATE
-                """
-                    ),
+                """),
                     {"order_id": order_id},
                 )
             )
@@ -140,8 +145,7 @@ async def handle_razorpay_webhook(
             "hold_expires_at"
         ] > datetime.now(UTC):
             await session.execute(
-                text(
-                    """
+                text("""
                     UPDATE bookings
                     SET status = 'confirmed',
                         payment_status = 'paid',
@@ -150,23 +154,60 @@ async def handle_razorpay_webhook(
                         hold_expires_at = NULL,
                         updated_at = now()
                     WHERE id = :booking_id
-                """
-                ),
+                """),
                 {"payment_id": payment_id, "booking_id": booking["id"]},
             )
             booking_id = booking["id"]
             outcome = "processed"
-        elif booking["status"] == "expired":
+        elif (
+            booking["status"] == "cancelled"
+            and booking["cancellation_code"] == "tutor_suspended"
+            and booking["payment_id"] == payment_id
+            and booking["payment_status"] in {"refund_pending", "refunded"}
+        ):
+            booking_id = booking["id"]
+            outcome = "duplicate"
+        elif (
+            booking["status"] == "cancelled"
+            and booking["cancellation_code"] == "tutor_suspended"
+        ):
             await session.execute(
-                text(
-                    """
+                text("""
                     UPDATE bookings
-                    SET payment_status = 'refund_required',
+                    SET payment_status = 'refund_pending',
                         payment_id = :payment_id,
+                        paid_at = now(),
+                        hold_expires_at = NULL,
                         updated_at = now()
                     WHERE id = :booking_id
-                """
-                ),
+                    """),
+                {"payment_id": payment_id, "booking_id": booking["id"]},
+            )
+            booking_id = booking["id"]
+            refund_request = (
+                booking_id,
+                payment_id,
+                booking["amount_due_paise"],
+            )
+            outcome = "processed"
+        elif booking["status"] in {"expired", "cancelled"} or (
+            booking["status"] == "pending_payment"
+            and booking["hold_expires_at"] <= datetime.now(UTC)
+        ):
+            await session.execute(
+                text("""
+                    UPDATE bookings
+                    SET status = CASE
+                            WHEN status = 'pending_payment' THEN 'expired'
+                            ELSE status
+                        END,
+                        payment_status = 'refund_required',
+                        payment_id = :payment_id,
+                        paid_at = now(),
+                        hold_expires_at = NULL,
+                        updated_at = now()
+                    WHERE id = :booking_id
+                """),
                 {"payment_id": payment_id, "booking_id": booking["id"]},
             )
             booking_id = booking["id"]
@@ -174,18 +215,96 @@ async def handle_razorpay_webhook(
         else:
             booking_id = booking["id"]
             outcome = "review_required"
+    elif event_type in {"refund.processed", "refund.failed"}:
+        refund = _refund_entity(payload)
+        if not isinstance(refund, dict):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Refund entity is missing",
+            )
+        refund_id = refund.get("id")
+        payment_id = refund.get("payment_id")
+        if (
+            not isinstance(refund_id, str)
+            or not refund_id
+            or not isinstance(payment_id, str)
+            or not payment_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Refund entity is invalid",
+            )
+        booking = (
+            (
+                await session.execute(
+                    text("""
+                        SELECT id, status, payment_status, amount_due_paise,
+                               cancellation_code
+                        FROM bookings
+                        WHERE payment_id = :payment_id
+                        FOR UPDATE
+                        """),
+                    {"payment_id": payment_id},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if (
+            booking is None
+            or booking["status"] != "cancelled"
+            or booking["cancellation_code"] != "tutor_suspended"
+        ):
+            outcome = "unmatched"
+        else:
+            refund_amount = refund.get("amount")
+            refund_status = refund.get("status")
+            if (
+                type(refund_amount) is not int
+                or not 0 < refund_amount <= booking["amount_due_paise"]
+                or refund_status
+                != ("processed" if event_type == "refund.processed" else "failed")
+            ):
+                outcome = "review_required"
+                booking_id = booking["id"]
+            else:
+                payment_status = (
+                    "refund_pending"
+                    if event_type == "refund.processed"
+                    else "refund_required"
+                )
+                await session.execute(
+                    text("""
+                        UPDATE bookings
+                        SET payment_status = :payment_status,
+                            refund_id = :refund_id,
+                            updated_at = now()
+                        WHERE id = :booking_id
+                        """),
+                    {
+                        "payment_status": payment_status,
+                        "refund_id": refund_id,
+                        "booking_id": booking["id"],
+                    },
+                )
+                booking_id = booking["id"]
+                outcome = "processed"
+                if event_type == "refund.processed":
+                    refund_request = (
+                        booking_id,
+                        payment_id,
+                        booking["amount_due_paise"],
+                    )
 
     await session.execute(
-        text(
-            """
+        text("""
             UPDATE payment_webhook_events
             SET booking_id = :booking_id,
                 payment_id = :payment_id,
                 outcome = :outcome,
                 processed_at = now()
             WHERE id = :event_record_id
-        """
-        ),
+        """),
         {
             "booking_id": booking_id,
             "payment_id": payment_id,
@@ -194,4 +313,11 @@ async def handle_razorpay_webhook(
         },
     )
     await session.commit()
+    if refund_request is not None:
+        await request_booking_refund(
+            session,
+            booking_id=refund_request[0],
+            payment_id=refund_request[1],
+            amount_paise=refund_request[2],
+        )
     return PaymentWebhookResponse()

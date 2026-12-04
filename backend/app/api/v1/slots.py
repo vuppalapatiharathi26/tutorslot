@@ -27,27 +27,37 @@ async def _get_tutor_id(
     user_id: UUID,
     *,
     lock: bool = False,
+    reject_suspended: bool = False,
 ) -> UUID:
     lock_clause = "FOR UPDATE" if lock else ""
-    tutor_id = (
-        await session.execute(
-            text(
-                f"""
-                SELECT id
+    tutor = (
+        (
+            await session.execute(
+                text(
+                    f"""
+                SELECT id, status
                 FROM tutors
                 WHERE user_id = :user_id
                 {lock_clause}
             """
-            ),
-            {"user_id": user_id},
+                ),
+                {"user_id": user_id},
+            )
         )
-    ).scalar_one_or_none()
-    if tutor_id is None:
+        .mappings()
+        .one_or_none()
+    )
+    if tutor is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tutor profile not found",
         )
-    return tutor_id
+    if reject_suspended and tutor["status"] == "suspended":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Suspended tutors cannot change availability",
+        )
+    return tutor["id"]
 
 
 def _get_timezone(name: str) -> ZoneInfo:
@@ -198,7 +208,12 @@ async def replace_my_weekly_availability(
     current_user: CurrentUser = Depends(require_role("tutor")),
     session: AsyncSession = Depends(get_db),
 ):
-    tutor_id = await _get_tutor_id(session, current_user.id, lock=True)
+    tutor_id = await _get_tutor_id(
+        session,
+        current_user.id,
+        lock=True,
+        reject_suspended=True,
+    )
     await session.execute(
         text("DELETE FROM tutor_weekly_availability WHERE tutor_id = :tutor_id"),
         {"tutor_id": tutor_id},
@@ -287,7 +302,12 @@ async def set_my_availability_exception(
     current_user: CurrentUser = Depends(require_role("tutor")),
     session: AsyncSession = Depends(get_db),
 ):
-    tutor_id = await _get_tutor_id(session, current_user.id, lock=True)
+    tutor_id = await _get_tutor_id(
+        session,
+        current_user.id,
+        lock=True,
+        reject_suspended=True,
+    )
     tutor_timezone = _get_timezone(current_user.timezone)
     today = datetime.now(UTC).astimezone(tutor_timezone).date()
     if local_date < today:
@@ -372,7 +392,12 @@ async def remove_my_availability_exception(
     current_user: CurrentUser = Depends(require_role("tutor")),
     session: AsyncSession = Depends(get_db),
 ):
-    tutor_id = await _get_tutor_id(session, current_user.id, lock=True)
+    tutor_id = await _get_tutor_id(
+        session,
+        current_user.id,
+        lock=True,
+        reject_suspended=True,
+    )
     result = await session.execute(
         text(
             """

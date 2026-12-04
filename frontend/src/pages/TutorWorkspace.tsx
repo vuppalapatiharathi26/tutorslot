@@ -64,6 +64,8 @@ function money(paise: number): string {
 
 export default function TutorWorkspace({ token, user }: TutorWorkspaceProps) {
   const [profile, setProfile] = useState<TutorProfile | null>(null);
+  const [profilePreview, setProfilePreview] = useState<TutorProfile | null>(null);
+  const [profilePreviewLoading, setProfilePreviewLoading] = useState(false);
   const [application, setApplication] = useState<ApplicationStatus | null>(null);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [selectedSubjectIds, setSelectedSubjectIds] = useState<number[]>([]);
@@ -119,6 +121,30 @@ export default function TutorWorkspace({ token, user }: TutorWorkspaceProps) {
     setExceptions(result);
   }
 
+  async function viewMyProfile() {
+    setProfilePreviewLoading(true);
+    setError("");
+    try {
+      const currentProfile = await apiRequest<TutorProfile>("/tutors/me", {
+        token,
+      });
+      setProfile(currentProfile);
+      setHeadline(currentProfile.headline ?? "");
+      setBio(currentProfile.bio ?? "");
+      setRateRupees(String(currentProfile.hourly_rate_paise / 100));
+      setSelectedSubjectIds(
+        subjects
+          .filter((subject) => currentProfile.subjects.includes(subject.name))
+          .map((subject) => subject.id),
+      );
+      setProfilePreview(currentProfile);
+    } catch (profileError: unknown) {
+      setError(getErrorMessage(profileError));
+    } finally {
+      setProfilePreviewLoading(false);
+    }
+  }
+
   useEffect(() => {
     let active = true;
     loadWorkspace()
@@ -132,6 +158,39 @@ export default function TutorWorkspace({ token, user }: TutorWorkspaceProps) {
       active = false;
     };
   }, [token]);
+
+  useEffect(() => {
+    let active = true;
+    const refreshBookings = async () => {
+      try {
+        const result = await apiRequest<BookingList>("/bookings/me", { token });
+        if (active) setBookings(result.bookings);
+      } catch (loadError: unknown) {
+        if (active) setError(getErrorMessage(loadError));
+      }
+    };
+    const intervalId = window.setInterval(() => {
+      void refreshBookings();
+    }, 15000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [token]);
+
+  async function refreshLessons() {
+    setWorking(true);
+    setError("");
+    try {
+      const result = await apiRequest<BookingList>("/bookings/me", { token });
+      setBookings(result.bookings);
+      setMessage("Lessons refreshed.");
+    } catch (loadError: unknown) {
+      setError(getErrorMessage(loadError));
+    } finally {
+      setWorking(false);
+    }
+  }
 
   function updateWindow(
     index: number,
@@ -348,8 +407,20 @@ export default function TutorWorkspace({ token, user }: TutorWorkspaceProps) {
                 <span className="section-kicker">PUBLIC PROFILE</span>
                 <h2>About your teaching</h2>
               </div>
+              <button
+                className="button button-quiet"
+                disabled={profilePreviewLoading}
+                onClick={() => void viewMyProfile()}
+                type="button"
+              >
+                {profilePreviewLoading ? "Loading…" : "View my profile"}
+              </button>
               <span className={`status-label ${profile.is_published ? "confirmed" : "pending"}`}>
-                {profile.is_published ? "Published" : "Not published"}
+                {profile.is_published
+                  ? "Published"
+                  : profile.tutor_status === "active"
+                    ? "Paused"
+                    : "Not published"}
               </span>
             </div>
             <form className="form-stack" onSubmit={(event) => void saveProfile(event)}>
@@ -388,8 +459,12 @@ export default function TutorWorkspace({ token, user }: TutorWorkspaceProps) {
             </form>
             <div className="publish-row">
               <div>
-                <strong>Show in tutor discovery</strong>
-                <span>Only approved tutors can publish. You can unpublish at any time.</span>
+                <strong>
+                  {profile.is_published ? "Your profile is visible to students" : "Your profile is hidden from students"}
+                </strong>
+                <span>
+                  Pausing hides your profile and stops new bookings. Existing lessons and active holds are not cancelled.
+                </span>
               </div>
               <button
                 className={`toggle-button ${profile.is_published ? "on" : ""}`}
@@ -398,11 +473,15 @@ export default function TutorWorkspace({ token, user }: TutorWorkspaceProps) {
                 onClick={() => void togglePublished()}
                 type="button"
               >
-                {profile.is_published ? "Published" : "Publish"}
+                {profile.is_published ? "Pause profile" : "Publish profile"}
               </button>
             </div>
             {profile.tutor_status !== "active" && (
-              <p className="field-hint">Your application must be approved before you can publish.</p>
+              <p className="field-hint">
+                {profile.tutor_status === "suspended"
+                  ? "Your account is suspended by the organization owner. Contact them to restore tutor access."
+                  : "Your application must be approved before you can publish."}
+              </p>
             )}
           </section>
 
@@ -524,6 +603,14 @@ export default function TutorWorkspace({ token, user }: TutorWorkspaceProps) {
                 <span className="section-kicker">UPCOMING & RECENT</span>
                 <h2>Your lessons</h2>
               </div>
+              <button
+                className="button button-quiet"
+                disabled={working}
+                onClick={() => void refreshLessons()}
+                type="button"
+              >
+                Refresh
+              </button>
             </div>
             {bookings.length === 0 ? (
               <p className="empty-state">No bookings yet.</p>
@@ -532,17 +619,106 @@ export default function TutorWorkspace({ token, user }: TutorWorkspaceProps) {
                 {bookings.map((booking: Booking) => (
                   <article className="booking-row" key={booking.id}>
                     <div>
-                      <strong>                      {formatDateTime(booking.starts_at, user.timezone)}</strong>
+                      <strong>{formatDateTime(booking.starts_at, user.timezone)}</strong>
                       <span>{booking.duration_minutes} min · Student {booking.student_id.slice(0, 8)}</span>
                     </div>
                     <div className="booking-meta">
                       <strong>{money(booking.amount_due_paise)}</strong>
                       <span className={`status-label ${booking.status}`}>{booking.status.replace("_", " ")}</span>
                     </div>
+                    {booking.status === "cancelled" && booking.cancellation_reason && (
+                      <p className="booking-cancellation">
+                        Class cancelled: {booking.cancellation_reason}
+                      </p>
+                    )}
                   </article>
                 ))}
               </div>
             )}
+          </section>
+        </div>
+      )}
+      {profilePreview && (
+        <div
+          className="profile-modal-backdrop"
+          onClick={() => setProfilePreview(null)}
+          role="presentation"
+        >
+          <section
+            aria-labelledby="my-profile-title"
+            aria-modal="true"
+            className="profile-modal"
+            onClick={(event) => event.stopPropagation()}
+            role="dialog"
+          >
+            <div className="profile-modal-heading">
+              <div>
+                <span className="section-kicker">MY TUTORSLOT PROFILE</span>
+                <h2 id="my-profile-title">{user.full_name}</h2>
+              </div>
+              <button
+                aria-label="Close my profile"
+                className="icon-button"
+                onClick={() => setProfilePreview(null)}
+                type="button"
+              >
+                ×
+              </button>
+            </div>
+            <p className="profile-modal-headline">{profilePreview.headline}</p>
+            <p className="profile-modal-bio">{profilePreview.bio}</p>
+            <dl className="profile-detail-grid">
+              <div>
+                <dt>Email</dt>
+                <dd>{user.email}</dd>
+              </div>
+              <div>
+                <dt>Hourly rate</dt>
+                <dd>{money(profilePreview.hourly_rate_paise)}</dd>
+              </div>
+              <div>
+                <dt>Application status</dt>
+                <dd>{application?.application_status ?? "Unknown"}</dd>
+              </div>
+              <div>
+                <dt>Profile status</dt>
+                <dd>
+                  {profilePreview.tutor_status === "active"
+                    ? profilePreview.is_published
+                      ? "Published"
+                      : "Paused"
+                    : profilePreview.tutor_status ?? "Unknown"}
+                </dd>
+              </div>
+              <div>
+                <dt>Experience</dt>
+                <dd>
+                  {profilePreview.experience_years === null
+                    ? "Not provided"
+                    : `${profilePreview.experience_years} years`}
+                </dd>
+              </div>
+              <div>
+                <dt>Languages</dt>
+                <dd>{profilePreview.languages.length ? profilePreview.languages.join(", ") : "Not provided"}</dd>
+              </div>
+              <div>
+                <dt>Qualifications</dt>
+                <dd>{profilePreview.qualifications || "Not provided"}</dd>
+              </div>
+              <div>
+                <dt>Subjects</dt>
+                <dd>{profilePreview.subjects.length ? profilePreview.subjects.join(", ") : "Not provided"}</dd>
+              </div>
+              <div>
+                <dt>Rating</dt>
+                <dd>
+                  {profilePreview.rating_avg === null
+                    ? "No reviews yet"
+                    : `${profilePreview.rating_avg.toFixed(1)} (${profilePreview.rating_count} reviews)`}
+                </dd>
+              </div>
+            </dl>
           </section>
         </div>
       )}

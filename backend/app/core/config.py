@@ -54,6 +54,11 @@ class Settings(BaseSettings):
     SMTP_HOST: str = "localhost"
     SMTP_PORT: int = 1025
     SMTP_FROM: str = "no-reply@tutorslot.local"
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_STARTTLS: bool = False
+    SMTP_USE_SSL: bool = False
+    SMTP_TIMEOUT_SECONDS: int = 10
     # Payments
     RAZORPAY_KEY_ID: str = ""
     RAZORPAY_KEY_SECRET: str = ""
@@ -64,6 +69,7 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
     )
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [
@@ -71,5 +77,5 @@ class Settings(BaseSettings):
             for origin in self.CORS_ORIGINS.split(",")
             if origin.strip()
         ]
+
 settings = Settings()
- 

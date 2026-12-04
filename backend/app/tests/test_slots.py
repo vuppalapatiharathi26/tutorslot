@@ -11,8 +11,8 @@ from app.main import app
 from app.schemas.availability import (
     DateOverrideResponse,
     TimeWindow,
-    WeeklyAvailabilityWindow,
     WeeklyAvailabilityUpdateRequest,
+    WeeklyAvailabilityWindow,
 )
 from app.services.slots import generate_candidate_slots
 
@@ -35,9 +35,10 @@ class FakeResult:
 
 
 class FakeSession:
-    def __init__(self):
+    def __init__(self, tutor_status="active"):
         self.user_id = uuid4()
         self.tutor_id = uuid4()
+        self.tutor_status = tutor_status
         self.user = {
             "id": self.user_id,
             "email": "tutor@example.com",
@@ -56,8 +57,8 @@ class FakeSession:
             "select id, email, full_name, role, is_active, timezone from users"
         ):
             return FakeResult(self.user)
-        if query.startswith("select id from tutors"):
-            return FakeResult(self.tutor_id)
+        if query.startswith("select id, status from tutors"):
+            return FakeResult({"id": self.tutor_id, "status": self.tutor_status})
         if query.startswith("delete from tutor_weekly_availability"):
             self.windows.clear()
             return FakeResult(None)
@@ -116,6 +117,36 @@ def test_tutor_can_replace_weekly_availability():
     assert listed.status_code == 200
     assert len(listed.json()["windows"]) == 2
     assert fake_session.commit_count == 1
+
+
+def test_suspended_tutor_cannot_change_availability():
+    fake_session = FakeSession(tutor_status="suspended")
+
+    async def override_get_db():
+        yield fake_session
+
+    app.dependency_overrides[get_db] = override_get_db
+    token = create_access_token(str(fake_session.user_id), "tutor")
+    try:
+        with TestClient(app) as client:
+            response = client.put(
+                "/api/v1/tutors/me/availability",
+                headers={"Authorization": f"Bearer {token}"},
+                json={
+                    "windows": [
+                        {
+                            "weekday": 0,
+                            "start_time": "09:00",
+                            "end_time": "12:00",
+                        }
+                    ]
+                },
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 403
+    assert fake_session.commit_count == 0
 
 
 def test_timezone_aware_time_returns_validation_error_instead_of_server_error():

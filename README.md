@@ -73,6 +73,10 @@ The API currently supports:
 - `GET /api/v1/onboarding/me` — read the authenticated tutor's application status.
 - `GET /api/v1/owner/tutor-applications` — list pending applications as an organization owner.
 - `POST /api/v1/owner/tutor-applications/{application_id}/decision` — approve or reject an application.
+- `GET /api/v1/owner/tutors` — list tutor accounts and any failed refund/email operations.
+- `POST /api/v1/owner/tutors/{tutor_id}/suspend` — suspend a tutor, cancel future lessons, release holds, request refunds, and queue emails.
+- `POST /api/v1/owner/tutors/{tutor_id}/reinstate` — restore tutor access without republishing the profile or restoring cancelled lessons.
+- `POST /api/v1/owner/tutors/{tutor_id}/refunds/retry` and `/notifications/retry` — retry failed operations.
 - `GET /api/v1/subjects` and `POST /api/v1/owner/subjects` — browse and manage the subject catalog.
 - `GET /api/v1/tutors` and `GET /api/v1/tutors/{tutor_id}` — discover published tutor profiles.
 - `GET /api/v1/tutors/me` and `PATCH /api/v1/tutors/me` — read or update the authenticated tutor's profile.
@@ -84,6 +88,7 @@ The API currently supports:
 - `POST /api/v1/bookings/holds` — a student places a 10-minute hold on an available slot; send an `Idempotency-Key` header.
 - `GET /api/v1/bookings/me` — a student or tutor lists their own bookings and holds.
 - `POST /api/v1/bookings/{booking_id}/payment-order` — create or reuse the Razorpay order for a student's active hold.
+- `POST /api/v1/bookings/{booking_id}/verify-payment` — verify the Razorpay Checkout signature and payment status before confirming the booking.
 - `POST /api/v1/webhooks/razorpay` — validate Razorpay signatures and confirm captured payments.
 - `GET /api/v1/owner/payments/review` — list late captures, unmatched events, and payment events requiring review.
 
@@ -98,9 +103,13 @@ applies the configured minimum notice and booking horizon. It excludes active
 booking holds and confirmed bookings. Booking holds snapshot the tutor's rate,
 expire after the configured hold period, and are protected against overlapping
 tutor/student bookings by PostgreSQL constraints. Payment orders use integer
-paise and INR; only a verified Razorpay `payment.captured` webhook confirms a
-booking. Late payment captures are flagged for owner review rather than silently
-confirming an expired hold.
+paise and INR. Booking confirmation requires server verification of a captured
+Razorpay payment, either through the signed Checkout response plus a provider
+API lookup or the signed `payment.captured` webhook. This avoids leaving a
+captured payment stuck in `pending_payment` if a webhook is delayed. Late
+payment captures are flagged for owner review rather than silently confirming
+an expired hold, except for tutor-suspension cancellations, which automatically
+request a refund.
 
 Tutor registration returns a short-lived bearer access token. In `/docs`, click
 **Authorize** and enter that token to call protected tutor endpoints. The owner
@@ -125,13 +134,14 @@ the frontend.
 No cloud deployment provider, production domain, or deployment credentials are
 configured in this repository. Before a public deployment, configure
 production-grade secrets and managed services. Cancellation/refunds,
-refresh-token rotation, and tutor
-reapplication are not yet exposed as an end-to-end product flow.
+refresh-token rotation, and tutor reapplication are not yet exposed as
+end-to-end product flows outside the tutor-suspension workflow.
 
 Configure `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and
 `RAZORPAY_WEBHOOK_SECRET` in the private `.env` file. Configure Razorpay to send
-the `payment.captured` webhook to `/api/v1/webhooks/razorpay` and use the same
-webhook secret locally and in the provider dashboard.
+the `payment.captured`, `refund.processed`, and `refund.failed` webhooks to
+`/api/v1/webhooks/razorpay` and use the same webhook secret locally and in the
+provider dashboard.
 
 ## Frontend
 
@@ -161,11 +171,56 @@ Build and type-check the client with `npm run build`.
 
 The UI supports student signup and tutor discovery → slot search → booking hold
 → Razorpay checkout, tutor application/profile/subjects/availability, and owner
-application/catalog/payment review. Tutor discovery requires an approved and
-published tutor profile. Booking confirmation remains controlled by the
-verified Razorpay webhook; a successful browser checkout alone does not confirm
-a booking. Cancellation and refund workflows are not implemented yet.
+application/catalog/payment review and tutor account management. Tutor
+discovery requires an approved and published tutor profile. Booking confirmation
+remains controlled by the verified Razorpay webhook; a successful browser
+checkout alone does not confirm a booking. Owner suspension cancels future
+confirmed lessons, requests full refunds for captured payments, releases unpaid
+holds, and emails affected tutors and students. Other cancellation and refund
+workflows are not implemented.
+
+Students can open a tutor card's profile view, which loads the current public
+profile from `GET /api/v1/tutors/{tutor_id}`. Tutors can use **View my profile**
+to load their full profile from `GET /api/v1/tutors/me`. The tutor's
+**Pause profile** control sets `is_published` to false: this hides the profile
+from discovery and prevents new booking holds, but does not disable tutor login,
+change the tutor's account status, or cancel existing lessons and active holds.
+It is a visibility pause, not an account suspension.
+
+Organization owners can manage tutor accounts from **Tutor accounts**. Suspending
+an active tutor sets the tutor status to `suspended`, unpublishes the profile,
+cancels future confirmed lessons, releases pending payment holds, and requests a
+full Razorpay refund for each paid lesson. Past lessons are unchanged. Refund
+processing can take time; the student and tutor dashboards show cancellation
+details, and Razorpay refund webhooks update the payment status. Failed automatic
+refunds or emails are visible to the owner and can be retried from that view.
+Reinstating a tutor does not restore cancelled lessons or republish their
+profile. The tutor must publish the profile again.
+
+Suspension notices are sent through SMTP. Configure the following variables in
+the repository-root `.env` file (credentials must remain out of source control):
+
+```text
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_FROM=no-reply@example.com
+SMTP_USERNAME=...
+SMTP_PASSWORD=...
+SMTP_STARTTLS=true
+SMTP_USE_SSL=false
+```
 
 Student registration is available at `/register`. It sends
 `POST /api/v1/auth/register`, then signs the new student in through
 `POST /api/v1/auth/login` because registration itself does not return a token.
+An active booking hold is restored from `GET /api/v1/bookings/me` after a
+student signs back in, so they can resume payment before it expires. Expired
+holds can no longer be paid, but the student can start a new booking from the
+lesson list.
+
+After Razorpay Checkout reports success, the frontend sends the returned
+payment/order/signature values to the backend verification endpoint. The
+backend verifies the signature and fetches the payment from Razorpay; only a
+captured payment on the matching active booking confirms the lesson. The tutor
+dashboard refreshes its booking list periodically so the confirmed lesson
+appears without requiring the tutor to sign out and back in.

@@ -32,6 +32,8 @@ BOOKING_COLUMNS = """
     hourly_rate_paise,
     amount_due_paise,
     status,
+    payment_status,
+    cancellation_reason,
     hold_expires_at,
     created_at
 """

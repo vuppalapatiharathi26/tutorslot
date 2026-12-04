@@ -14,6 +14,26 @@ class PaymentOrderResponse(BaseModel):
     hold_expires_at: datetime
 
 
+class CheckoutPaymentVerificationRequest(BaseModel):
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
+
+
+class CheckoutPaymentVerificationResponse(BaseModel):
+    booking_id: UUID
+    booking_status: Literal["pending_payment", "confirmed", "expired", "cancelled"]
+    payment_status: Literal[
+        "unpaid",
+        "order_created",
+        "paid",
+        "refund_required",
+        "refund_pending",
+        "refunded",
+    ]
+    outcome: Literal["pending", "confirmed", "expired", "refund_review"]
+
+
 class PaymentWebhookResponse(BaseModel):
     received: bool = True
 

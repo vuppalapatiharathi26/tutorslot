@@ -43,6 +43,14 @@ export interface Booking {
   hourly_rate_paise: number;
   amount_due_paise: number;
   status: "pending_payment" | "confirmed" | "expired" | "cancelled";
+  payment_status:
+    | "unpaid"
+    | "order_created"
+    | "paid"
+    | "refund_required"
+    | "refund_pending"
+    | "refunded";
+  cancellation_reason: string | null;
   hold_expires_at: string | null;
   created_at: string;
 }

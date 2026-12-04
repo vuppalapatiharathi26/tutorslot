@@ -453,6 +453,17 @@ textarea {
   gap: 12px;
 }
 
+.tutor-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tutor-card-actions .button {
+  padding-right: 10px;
+  padding-left: 10px;
+}
+
 .rate {
   font-size: 16px;
   font-weight: 800;
@@ -541,6 +552,18 @@ textarea {
   border-bottom: 1px solid #edf0eb;
 }
 
+.booking-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.booking-actions .button {
+  min-height: 36px;
+  padding: 8px 11px;
+  font-size: 11px;
+}
+
 .booking-row:last-child {
   border-bottom: 0;
 }
@@ -593,9 +616,26 @@ textarea {
 
 .status-label.expired,
 .status-label.cancelled,
-.status-label.rejected {
+.status-label.rejected,
+.status-label.suspended {
   background: #fcecea;
   color: #a1443c;
+}
+
+.booking-cancellation {
+  flex-basis: 100%;
+  margin: 0;
+  color: #a1443c;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.owner-tutor-card .application-card-heading {
+  align-items: center;
+}
+
+.owner-tutor-card .application-card-heading > div:last-of-type {
+  flex: 1;
 }
 
 .payment-panel {
@@ -925,6 +965,84 @@ textarea {
   border-top: 1px solid #edf0eb;
 }
 
+.profile-modal-backdrop {
+  position: fixed;
+  z-index: 10;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(22, 38, 29, 0.52);
+}
+
+.profile-modal {
+  width: min(620px, 100%);
+  max-height: min(84vh, 760px);
+  overflow: auto;
+  padding: 25px;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: #fff;
+  box-shadow: 0 24px 70px rgba(13, 30, 18, 0.24);
+}
+
+.profile-modal-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.profile-modal-heading h2 {
+  margin: 5px 0 0;
+  font-size: 23px;
+  letter-spacing: -0.035em;
+}
+
+.profile-modal-headline {
+  margin: 18px 0 7px;
+  color: var(--green);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.profile-modal-bio {
+  color: #647168;
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+
+.profile-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 13px;
+  margin: 20px 0 0;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+.profile-detail-grid > div {
+  min-width: 0;
+}
+
+.profile-detail-grid dt {
+  margin-bottom: 5px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.profile-detail-grid dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
 .auth-layout {
   display: grid;
   min-height: 100vh;
@@ -1210,6 +1328,19 @@ textarea {
     flex-direction: column;
   }
 
+  .tutor-card-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .profile-modal {
+    padding: 19px;
+  }
+
+  .booking-actions {
+    width: 100%;
+  }
+
   .booking-meta {
     align-items: flex-start;
   }
@@ -1248,6 +1379,10 @@ textarea {
   .exception-row {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .profile-detail-grid {
+    grid-template-columns: 1fr;
   }
 
   .application-badge {
