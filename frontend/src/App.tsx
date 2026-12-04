@@ -1,60 +1,133 @@
 import { useEffect, useState } from "react";
-
-const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+import { apiRequest, getErrorMessage, HEALTH_URL } from "./api";
+import AuthPage from "./pages/AuthPage";
+import OwnerWorkspace from "./pages/OwnerWorkspace";
+import StudentWorkspace from "./pages/StudentWorkspace";
+import TutorWorkspace from "./pages/TutorWorkspace";
+import type { UserProfile } from "./types";
 
 type ApiStatus = "checking" | "online" | "offline";
+type OwnerView = "applications" | "payments" | "subjects";
+
+const TOKEN_KEY = "tutorslot.access_token";
 
 export default function App() {
+  const [token, setToken] = useState(
+    () => window.localStorage.getItem(TOKEN_KEY) ?? "",
+  );
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [booting, setBooting] = useState(Boolean(token));
   const [apiStatus, setApiStatus] = useState<ApiStatus>("checking");
+  const [ownerView, setOwnerView] = useState<OwnerView>("applications");
+  const [sessionError, setSessionError] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
-
-    fetch(`${apiBaseUrl}/health`, { signal: controller.signal })
-      .then((response) => {
-        setApiStatus(response.ok ? "online" : "offline");
-      })
+    fetch(HEALTH_URL, { signal: controller.signal })
+      .then((response) => setApiStatus(response.ok ? "online" : "offline"))
       .catch(() => {
-        if (!controller.signal.aborted) {
-          setApiStatus("offline");
-        }
+        if (!controller.signal.aborted) setApiStatus("offline");
       });
-
     return () => controller.abort();
   }, []);
 
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    apiRequest<UserProfile>("/auth/me", { token })
+      .then((profile) => {
+        if (active) setUser(profile);
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        window.localStorage.removeItem(TOKEN_KEY);
+        setToken("");
+        setSessionError(
+          `Your saved session could not be restored: ${getErrorMessage(error)}`,
+        );
+      })
+      .finally(() => {
+        if (active) setBooting(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  async function establishSession(accessToken: string) {
+    window.localStorage.setItem(TOKEN_KEY, accessToken);
+    setToken(accessToken);
+    const profile = await apiRequest<UserProfile>("/auth/me", {
+      token: accessToken,
+    });
+    setUser(profile);
+    setSessionError("");
+    setOwnerView("applications");
+    window.history.replaceState(null, "", "/");
+  }
+
+  function signOut() {
+    window.localStorage.removeItem(TOKEN_KEY);
+    setToken("");
+    setUser(null);
+    window.history.replaceState(null, "", "/login");
+  }
+
+  if (booting) {
+    return <main className="loading-screen">Restoring your TutorSlot session…</main>;
+  }
+
+  if (!user || !token) {
+    return (
+      <AuthPage
+        initialError={sessionError}
+        onAuthenticated={establishSession}
+      />
+    );
+  }
+
+  const roleName =
+    user.role === "org_owner"
+      ? "Organization owner"
+      : user.role === "tutor"
+        ? "Tutor"
+        : "Student";
+
   return (
-    <main className="page">
-      <nav className="nav">
+    <div className="app-shell">
+      <header className="topbar">
         <a className="brand" href="/" aria-label="TutorSlot home">
           <span className="brand-mark">T</span>
           <span>TutorSlot</span>
         </a>
-        <span className="nav-note">A little more learning, every day.</span>
-      </nav>
-
-      <section className="hero">
-        <p className="eyebrow">PERSONALIZED LEARNING STARTS HERE</p>
-        <h1>Find your next<br />great lesson.</h1>
-        <p className="intro">
-          Meet expert tutors, discover the right subject, and make time for
-          learning that moves you forward.
-        </p>
-        <div className="status-card" role="status">
-          <span className={`status-dot ${apiStatus}`} />
-          <span>
-            API {apiStatus === "checking" ? "checking…" : apiStatus}
+        <div className="topbar-right">
+          <span className={`api-pill ${apiStatus}`}>
+            <span className="status-dot" />
+            API {apiStatus}
           </span>
-          <a href={`${apiBaseUrl}/docs`} target="_blank" rel="noreferrer">
-            Explore API
-          </a>
+          <span className="user-chip">
+            <strong>{user.full_name}</strong>
+            <span>{roleName}</span>
+          </span>
+          <button className="button button-quiet" onClick={signOut}>
+            Sign out
+          </button>
         </div>
-      </section>
+      </header>
 
-      <footer>
-        <span>Built for curious minds.</span>
-        <span>Learn at your pace.</span>
-      </footer>
-    </main>
+      {user.role === "student" && (
+        <StudentWorkspace token={token} user={user} />
+      )}
+      {user.role === "tutor" && (
+        <TutorWorkspace token={token} user={user} />
+      )}
+      {user.role === "org_owner" && (
+        <OwnerWorkspace
+          token={token}
+          activeView={ownerView}
+          onViewChange={setOwnerView}
+        />
+      )}
+    </div>
   );
 }

@@ -83,6 +83,9 @@ The API currently supports:
 - `GET /api/v1/tutors/{tutor_id}/slots` — find candidate slots for 30-, 60-, or 90-minute lessons.
 - `POST /api/v1/bookings/holds` — a student places a 10-minute hold on an available slot; send an `Idempotency-Key` header.
 - `GET /api/v1/bookings/me` — a student or tutor lists their own bookings and holds.
+- `POST /api/v1/bookings/{booking_id}/payment-order` — create or reuse the Razorpay order for a student's active hold.
+- `POST /api/v1/webhooks/razorpay` — validate Razorpay signatures and confirm captured payments.
+- `GET /api/v1/owner/payments/review` — list late captures, unmatched events, and payment events requiring review.
 
 Tutor profiles are private until an organization owner approves the application
 and the tutor publishes their profile. Public tutor discovery only returns
@@ -94,7 +97,10 @@ Slot search returns UTC timestamps, uses 30-minute start increments, and
 applies the configured minimum notice and booking horizon. It excludes active
 booking holds and confirmed bookings. Booking holds snapshot the tutor's rate,
 expire after the configured hold period, and are protected against overlapping
-tutor/student bookings by PostgreSQL constraints.
+tutor/student bookings by PostgreSQL constraints. Payment orders use integer
+paise and INR; only a verified Razorpay `payment.captured` webhook confirms a
+booking. Late payment captures are flagged for owner review rather than silently
+confirming an expired hold.
 
 Tutor registration returns a short-lived bearer access token. In `/docs`, click
 **Authorize** and enter that token to call protected tutor endpoints. The owner
@@ -118,6 +124,48 @@ the frontend.
 
 No cloud deployment provider, production domain, or deployment credentials are
 configured in this repository. Before a public deployment, configure
-production-grade secrets and managed services. Payment order/webhook
-confirmation, cancellation/refunds, refresh-token rotation, and tutor
+production-grade secrets and managed services. Cancellation/refunds,
+refresh-token rotation, and tutor
 reapplication are not yet exposed as an end-to-end product flow.
+
+Configure `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and
+`RAZORPAY_WEBHOOK_SECRET` in the private `.env` file. Configure Razorpay to send
+the `payment.captured` webhook to `/api/v1/webhooks/razorpay` and use the same
+webhook secret locally and in the provider dashboard.
+
+## Frontend
+
+The React/Vite client uses the live API contracts; it does not invent mock
+catalog or booking data. Start the backend and then run the frontend in a
+separate terminal:
+
+```powershell
+Set-Location frontend
+npm install
+npm run dev
+```
+
+By default, Vite proxies `/api` and `/health` to
+`http://127.0.0.1:8081`, matching the local API port. If you run the API on a
+different port (for example, Uvicorn's default port 8000), create
+`frontend/.env.local` with its origin, then restart Vite. Keeping the API URL
+relative makes the dev proxy avoid browser CORS configuration:
+
+```text
+VITE_API_PROXY_TARGET=http://127.0.0.1:8000
+```
+
+The health-check URL is proxied to the same origin. For a deployed frontend
+without the Vite proxy, set `VITE_API_BASE_URL` to the full API root instead.
+Build and type-check the client with `npm run build`.
+
+The UI supports student signup and tutor discovery → slot search → booking hold
+→ Razorpay checkout, tutor application/profile/subjects/availability, and owner
+application/catalog/payment review. Tutor discovery requires an approved and
+published tutor profile. Booking confirmation remains controlled by the
+verified Razorpay webhook; a successful browser checkout alone does not confirm
+a booking. Cancellation and refund workflows are not implemented yet.
+
+Student registration is available at `/register`. It sends
+`POST /api/v1/auth/register`, then signs the new student in through
+`POST /api/v1/auth/login` because registration itself does not return a token.
