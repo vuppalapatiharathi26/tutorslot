@@ -15,6 +15,13 @@ interface StudentWorkspaceProps {
   user: UserProfile;
 }
 
+const BOOKING_PAGE_SIZE = 20;
+
+function mergeBookingPages(fresh: Booking[], existing: Booking[]): Booking[] {
+  const freshIds = new Set(fresh.map((booking) => booking.id));
+  return [...fresh, ...existing.filter((booking) => !freshIds.has(booking.id))];
+}
+
 interface RazorpayOptions {
   key: string;
   amount: number;
@@ -95,6 +102,7 @@ export default function StudentWorkspace({
   const [tutors, setTutors] = useState<TutorProfile[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
+  const [bookingTotal, setBookingTotal] = useState(0);
   const [selectedTutor, setSelectedTutor] = useState<TutorProfile | null>(null);
   const [profileDetail, setProfileDetail] = useState<TutorProfile | null>(null);
   const [profileDetailLoading, setProfileDetailLoading] = useState(false);
@@ -118,8 +126,16 @@ export default function StudentWorkspace({
   const [showBookings, setShowBookings] = useState(false);
 
   async function loadBookings(restorePending = false) {
-    const result = await apiRequest<BookingList>("/bookings/me", { token });
-    setBookings(result.bookings);
+    const limit = Math.min(
+      Math.max(BOOKING_PAGE_SIZE, bookings.length),
+      100,
+    );
+    const query = new URLSearchParams({ limit: String(limit), offset: "0" });
+    const result = await apiRequest<BookingList>(`/bookings/me?${query}`, {
+      token,
+    });
+    setBookings((current) => mergeBookingPages(result.bookings, current));
+    setBookingTotal(result.total);
     setActiveBooking((current) => {
       const currentBooking = current
         ? result.bookings.find((booking) => booking.id === current.id)
@@ -137,6 +153,68 @@ export default function StudentWorkspace({
       }
       return null;
     });
+  }
+
+  async function loadMoreBookings() {
+    setWorking(true);
+    setError("");
+    try {
+      const query = new URLSearchParams({
+        limit: String(BOOKING_PAGE_SIZE),
+        offset: String(bookings.length),
+      });
+      const result = await apiRequest<BookingList>(`/bookings/me?${query}`, {
+        token,
+      });
+      setBookings((current) => mergeBookingPages(current, result.bookings));
+      setBookingTotal(result.total);
+    } catch (loadError: unknown) {
+      setError(getErrorMessage(loadError));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function cancelBooking(booking: Booking) {
+    setWorking(true);
+    setError("");
+    setMessage("");
+    try {
+      const result = await apiRequest<{
+        booking_id: string;
+        booking_status: "cancelled";
+        payment_status: Booking["payment_status"];
+        emails_sent: number;
+        emails_failed: number;
+      }>(`/bookings/${booking.id}/cancel`, {
+        method: "POST",
+        token,
+      });
+      const cancellingActiveBooking = activeBooking?.id === booking.id;
+      await loadBookings();
+      if (cancellingActiveBooking) {
+        setActiveBooking(null);
+        setPaymentOrder(null);
+        setCheckoutResponse(null);
+      }
+      const cancellationMessage =
+        result.payment_status === "refund_pending"
+          ? "Lesson cancelled. A full refund was requested through Razorpay."
+          : result.payment_status === "refunded"
+            ? "Lesson cancelled and the full refund has been processed."
+            : result.payment_status === "refund_required"
+              ? "Lesson cancelled. The organization owner needs to follow up on your refund."
+              : "Booking hold cancelled. If a payment was captured in the meantime, the payment system will flag it for refund.";
+      setMessage(
+        result.emails_failed > 0
+          ? `${cancellationMessage} Email delivery failed; the organization owner can retry the alerts.`
+          : cancellationMessage,
+      );
+    } catch (cancelError: unknown) {
+      setError(getErrorMessage(cancelError));
+    } finally {
+      setWorking(false);
+    }
   }
 
   function resumeBooking(booking: Booking) {
@@ -184,6 +262,35 @@ export default function StudentWorkspace({
       active = false;
     };
   }, [token]);
+
+  useEffect(() => {
+    let active = true;
+    const refreshBookings = async () => {
+      try {
+        const limit = Math.min(
+          Math.max(BOOKING_PAGE_SIZE, bookings.length),
+          100,
+        );
+        const query = new URLSearchParams({ limit: String(limit), offset: "0" });
+        const result = await apiRequest<BookingList>(`/bookings/me?${query}`, {
+          token,
+        });
+        if (active) {
+          setBookings((current) => mergeBookingPages(result.bookings, current));
+          setBookingTotal(result.total);
+        }
+      } catch (loadError: unknown) {
+        if (active) setError(getErrorMessage(loadError));
+      }
+    };
+    const intervalId = window.setInterval(() => {
+      void refreshBookings();
+    }, 15000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [token, bookings.length]);
 
   const visibleTutors = useMemo(() => {
     const normalized = search.trim().toLocaleLowerCase();
@@ -448,7 +555,7 @@ export default function StudentWorkspace({
           onClick={() => setShowBookings((shown) => !shown)}
           type="button"
         >
-          {showBookings ? "Browse tutors" : `My lessons${bookings.length ? ` · ${bookings.length}` : ""}`}
+          {showBookings ? "Browse tutors" : `My lessons${bookingTotal ? ` · ${bookingTotal}` : ""}`}
         </button>
       </section>
 
@@ -482,8 +589,17 @@ export default function StudentWorkspace({
                   </div>
                   <div className="booking-meta">
                     <strong>{formatRupees(booking.amount_due_paise)}</strong>
-                    <span className={`status-label ${booking.status}`}>{booking.status.replace("_", " ")}</span>
+                    <span className={`status-label ${booking.attendance_status === "student_missed" ? "student-missed" : booking.status}`}>
+                      {booking.attendance_status === "student_missed"
+                        ? "student missed"
+                        : booking.status.replace("_", " ")}
+                    </span>
                   </div>
+                  {booking.attendance_status === "student_missed" && (
+                    <p className="booking-attendance">
+                      Your tutor recorded this lesson as missed. This is an attendance record only and does not change payment or refunds.
+                    </p>
+                  )}
                   {booking.status === "cancelled" && booking.cancellation_reason && (
                     <p className="booking-cancellation">
                       Class cancelled: {booking.cancellation_reason}
@@ -499,13 +615,23 @@ export default function StudentWorkspace({
                     <div className="booking-actions">
                       {booking.hold_expires_at &&
                       new Date(booking.hold_expires_at).getTime() > Date.now() ? (
-                        <button
-                          className="button button-primary"
-                          onClick={() => resumeBooking(booking)}
-                          type="button"
-                        >
-                          Continue payment
-                        </button>
+                        <>
+                          <button
+                            className="button button-primary"
+                            onClick={() => resumeBooking(booking)}
+                            type="button"
+                          >
+                            Continue payment
+                          </button>
+                          <button
+                            className="button button-secondary"
+                            disabled={working}
+                            onClick={() => void cancelBooking(booking)}
+                            type="button"
+                          >
+                            Cancel hold
+                          </button>
+                        </>
                       ) : (
                         <span className="field-hint">
                           Hold expired. Find another time to book.
@@ -525,8 +651,45 @@ export default function StudentWorkspace({
                       </button>
                     </div>
                   )}
+                  {booking.status === "confirmed" &&
+                    new Date(booking.starts_at).getTime() >=
+                      Date.now() + 24 * 60 * 60 * 1000 && (
+                      <div className="booking-actions">
+                        <button
+                          className="button button-secondary"
+                          disabled={working}
+                          onClick={() => void cancelBooking(booking)}
+                          type="button"
+                        >
+                          Cancel lesson
+                        </button>
+                      </div>
+                    )}
+                  {booking.status === "confirmed" &&
+                    new Date(booking.starts_at).getTime() > Date.now() &&
+                    new Date(booking.starts_at).getTime() <=
+                      Date.now() + 24 * 60 * 60 * 1000 && (
+                      <span className="field-hint">
+                        Cancellations close 24 hours before the lesson.
+                      </span>
+                    )}
                 </article>
               ))}
+            </div>
+          )}
+          {bookings.length < bookingTotal && (
+            <div className="booking-actions booking-history-more">
+              <span className="field-hint">
+                Showing {bookings.length} of {bookingTotal} lessons
+              </span>
+              <button
+                className="button button-secondary"
+                disabled={working}
+                onClick={() => void loadMoreBookings()}
+                type="button"
+              >
+                {working ? "Loading…" : "Load older lessons"}
+              </button>
             </div>
           )}
         </section>

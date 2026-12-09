@@ -559,6 +559,56 @@ def test_signed_capture_webhook_confirms_booking_and_is_idempotent(monkeypatch):
     assert next(iter(session.webhook_events.values()))["outcome"] == "processed"
 
 
+def test_capture_after_student_cancellation_automatically_requests_refund(monkeypatch):
+    import app.api.v1.webhooks as webhooks
+
+    session = FakePaymentSession()
+    session.order_id = "order_test_cancelled"
+    session.status = "cancelled"
+    session.cancellation_code = "student_cancelled"
+    session.payment_status = "order_created"
+    client, _ = _client(session)
+    refund_requests = []
+
+    async def fake_request_refund(
+        _db_session, *, booking_id, payment_id, amount_paise
+    ):
+        refund_requests.append((booking_id, payment_id, amount_paise))
+        return "refund_pending"
+
+    monkeypatch.setattr(webhooks, "webhook_configured", lambda: True)
+    monkeypatch.setattr(webhooks, "verify_webhook_signature", lambda *_args: True)
+    monkeypatch.setattr(webhooks, "request_booking_refund", fake_request_refund)
+    body = _signed_webhook_body(
+        "payment.captured",
+        {
+            "id": "pay_test_cancelled",
+            "order_id": session.order_id,
+            "amount": session.amount_due_paise,
+            "currency": "INR",
+            "status": "captured",
+        },
+    )
+    try:
+        with client:
+            response = _webhook_request(
+                client,
+                session,
+                body,
+                "evt_test_student_cancelled",
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert session.status == "cancelled"
+    assert session.payment_status == "refund_pending"
+    assert session.payment_id == "pay_test_cancelled"
+    assert refund_requests == [
+        (session.booking_id, "pay_test_cancelled", session.amount_due_paise),
+    ]
+
+
 def test_expired_hold_capture_is_flagged_for_refund(monkeypatch):
     import app.api.v1.webhooks as webhooks
 

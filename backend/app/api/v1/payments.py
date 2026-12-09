@@ -285,7 +285,8 @@ async def verify_booking_payment(
     if current["status"] in {"expired", "cancelled"}:
         if (
             current["status"] == "cancelled"
-            and current["cancellation_code"] == "tutor_suspended"
+            and current["cancellation_code"]
+            in {"tutor_suspended", "student_cancelled"}
         ):
             if current["payment_id"] not in {None, payment.payment_id}:
                 raise HTTPException(

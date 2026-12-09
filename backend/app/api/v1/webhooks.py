@@ -161,7 +161,8 @@ async def handle_razorpay_webhook(
             outcome = "processed"
         elif (
             booking["status"] == "cancelled"
-            and booking["cancellation_code"] == "tutor_suspended"
+            and booking["cancellation_code"]
+            in {"tutor_suspended", "student_cancelled"}
             and booking["payment_id"] == payment_id
             and booking["payment_status"] in {"refund_pending", "refunded"}
         ):
@@ -169,7 +170,8 @@ async def handle_razorpay_webhook(
             outcome = "duplicate"
         elif (
             booking["status"] == "cancelled"
-            and booking["cancellation_code"] == "tutor_suspended"
+            and booking["cancellation_code"]
+            in {"tutor_suspended", "student_cancelled"}
         ):
             await session.execute(
                 text("""
@@ -253,7 +255,8 @@ async def handle_razorpay_webhook(
         if (
             booking is None
             or booking["status"] != "cancelled"
-            or booking["cancellation_code"] != "tutor_suspended"
+            or booking["cancellation_code"]
+            not in {"tutor_suspended", "student_cancelled"}
         ):
             outcome = "unmatched"
         else:

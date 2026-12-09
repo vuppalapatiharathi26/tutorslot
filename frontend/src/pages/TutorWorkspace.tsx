@@ -192,6 +192,34 @@ export default function TutorWorkspace({ token, user }: TutorWorkspaceProps) {
     }
   }
 
+  async function markStudentMissed(booking: Booking) {
+    setWorking(true);
+    setError("");
+    setMessage("");
+    try {
+      const attendance = await apiRequest<{
+        booking_id: string;
+        attendance_status: "student_missed";
+        emails_sent: number;
+        emails_failed: number;
+      }>(`/bookings/${booking.id}/student-missed`, {
+        method: "POST",
+        token,
+      });
+      const result = await apiRequest<BookingList>("/bookings/me", { token });
+      setBookings(result.bookings);
+      setMessage(
+        attendance.emails_failed > 0
+          ? `Student no-show recorded. ${attendance.emails_sent} email(s) sent; ${attendance.emails_failed} failed and can be retried by your organization owner.`
+          : `Student no-show recorded. Email alerts sent to you and the student.`,
+      );
+    } catch (attendanceError: unknown) {
+      setError(getErrorMessage(attendanceError));
+    } finally {
+      setWorking(false);
+    }
+  }
+
   function updateWindow(
     index: number,
     field: "weekday" | "start_time" | "end_time",
@@ -624,8 +652,31 @@ export default function TutorWorkspace({ token, user }: TutorWorkspaceProps) {
                     </div>
                     <div className="booking-meta">
                       <strong>{money(booking.amount_due_paise)}</strong>
-                      <span className={`status-label ${booking.status}`}>{booking.status.replace("_", " ")}</span>
+                      <span className={`status-label ${booking.attendance_status === "student_missed" ? "student-missed" : booking.status}`}>
+                        {booking.attendance_status === "student_missed"
+                          ? "student missed"
+                          : booking.status.replace("_", " ")}
+                      </span>
                     </div>
+                    {booking.attendance_status === "student_missed" && (
+                      <p className="booking-attendance">
+                        Student no-show recorded. Payment and refunds are unchanged.
+                      </p>
+                    )}
+                    {booking.status === "confirmed" &&
+                      booking.attendance_status === "not_recorded" &&
+                      new Date(booking.ends_at).getTime() <= Date.now() && (
+                        <div className="booking-actions">
+                          <button
+                            className="button button-secondary"
+                            disabled={working}
+                            onClick={() => void markStudentMissed(booking)}
+                            type="button"
+                          >
+                            Mark student missed
+                          </button>
+                        </div>
+                      )}
                     {booking.status === "cancelled" && booking.cancellation_reason && (
                       <p className="booking-cancellation">
                         Class cancelled: {booking.cancellation_reason}

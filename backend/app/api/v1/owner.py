@@ -152,7 +152,7 @@ async def list_owned_tutors(
                     SELECT count(*)
                     FROM bookings AS b
                     WHERE b.tutor_id = t.id
-                      AND b.cancellation_code = 'tutor_suspended'
+                      AND b.cancellation_code IN ('tutor_suspended', 'student_cancelled')
                       AND (
                           b.payment_status = 'refund_required'
                           OR (
@@ -420,7 +420,7 @@ async def suspend_tutor(
             SELECT count(*)
             FROM bookings
             WHERE tutor_id = :tutor_id
-              AND cancellation_code = 'tutor_suspended'
+              AND cancellation_code IN ('tutor_suspended', 'student_cancelled')
               AND payment_status = 'refund_required'
             """),
         {"tutor_id": tutor_id},
@@ -505,7 +505,7 @@ async def retry_tutor_refunds(
             FROM bookings
             WHERE tutor_id = :tutor_id
               AND status = 'cancelled'
-              AND cancellation_code = 'tutor_suspended'
+              AND cancellation_code IN ('tutor_suspended', 'student_cancelled')
               AND (
                   payment_status = 'refund_required'
                   OR (payment_status = 'refund_pending' AND refund_id IS NULL)

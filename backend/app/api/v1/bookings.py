@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
@@ -9,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.deps import CurrentUser, get_db, require_role
 from app.schemas.bookings import (
+    BookingAttendanceResponse,
+    BookingCancellationResponse,
     BookingHoldRequest,
     BookingListResponse,
     BookingResponse,
@@ -18,6 +21,8 @@ from app.services.booking_service import (
     booking_request_hash,
     lesson_price_paise,
 )
+from app.services.email import deliver_tutor_outbox
+from app.services.refunds import request_booking_refund
 from app.services.slots import generate_candidate_slots, windows_for_date
 
 router = APIRouter(prefix="/bookings", tags=["Bookings"])
@@ -32,6 +37,7 @@ BOOKING_COLUMNS = """
     hourly_rate_paise,
     amount_due_paise,
     status,
+    attendance_status,
     payment_status,
     cancellation_reason,
     hold_expires_at,
@@ -324,6 +330,11 @@ async def list_my_bookings(
     )
     await session.commit()
 
+    total_result = await session.execute(
+        text(f"SELECT count(*) FROM bookings WHERE {owner_filter}"),
+        {parameter_name: owner_id},
+    )
+    total = int(total_result.scalar_one())
     result = await session.execute(
         text(
             f"""
@@ -341,5 +352,289 @@ async def list_my_bookings(
         },
     )
     return BookingListResponse(
-        bookings=[BookingResponse(**dict(row)) for row in result.mappings().all()]
+        bookings=[BookingResponse(**dict(row)) for row in result.mappings().all()],
+        total=total,
+    )
+
+
+@router.post(
+    "/{booking_id}/cancel",
+    response_model=BookingCancellationResponse,
+)
+async def cancel_my_booking(
+    booking_id: UUID,
+    current_user: CurrentUser = Depends(require_role("student")),
+    session: AsyncSession = Depends(get_db),
+):
+    result = await session.execute(
+        text("""
+            SELECT b.id, b.tutor_id, b.starts_at, b.ends_at, b.status,
+                   b.payment_status, b.payment_id, b.amount_due_paise,
+                   b.hold_expires_at, student.full_name AS student_name,
+                   student.email AS student_email,
+                   tutor_user.full_name AS tutor_name,
+                   tutor_user.email AS tutor_email
+            FROM bookings AS b
+            JOIN users AS student ON student.id = b.student_id
+            JOIN tutors AS tutor ON tutor.id = b.tutor_id
+            JOIN users AS tutor_user ON tutor_user.id = tutor.user_id
+            WHERE b.id = :booking_id
+              AND b.student_id = :student_id
+            FOR UPDATE OF b
+            """),
+        {"booking_id": booking_id, "student_id": current_user.id},
+    )
+    booking = result.mappings().one_or_none()
+    if booking is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Booking not found",
+        )
+
+    now = datetime.now(UTC)
+    if booking["status"] == "pending_payment":
+        if booking["hold_expires_at"] is None or booking["hold_expires_at"] <= now:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This payment hold has expired and cannot be cancelled",
+            )
+    elif booking["status"] == "confirmed":
+        if booking["starts_at"] - now < timedelta(hours=24):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Lessons can only be cancelled at least 24 hours before they start",
+            )
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only upcoming lessons or active payment holds can be cancelled",
+        )
+
+    was_confirmed = booking["status"] == "confirmed"
+    await session.execute(
+        text("""
+            UPDATE bookings
+            SET status = 'cancelled',
+                cancellation_reason = 'Cancelled by student',
+                cancellation_code = 'student_cancelled',
+                payment_status = CASE
+                    WHEN payment_status = 'paid' AND payment_id IS NOT NULL
+                        THEN 'refund_pending'
+                    WHEN payment_status = 'paid'
+                        THEN 'refund_required'
+                    ELSE payment_status
+                END,
+                hold_expires_at = NULL,
+                updated_at = now()
+            WHERE id = :booking_id
+            """),
+        {"booking_id": booking_id},
+    )
+    await session.commit()
+
+    payment_status = booking["payment_status"]
+    if was_confirmed and payment_status == "paid":
+        if booking["payment_id"]:
+            payment_status = await request_booking_refund(
+                session,
+                booking_id=booking_id,
+                payment_id=booking["payment_id"],
+                amount_paise=booking["amount_due_paise"],
+            )
+        else:
+            await session.execute(
+                text("""
+                    UPDATE bookings
+                    SET payment_status = 'refund_required',
+                        updated_at = now()
+                    WHERE id = :booking_id
+                    """),
+                {"booking_id": booking_id},
+            )
+            await session.commit()
+            payment_status = "refund_required"
+
+    email_result = {"sent": 0, "failed": 0}
+    if was_confirmed:
+        refund_note = {
+            "refund_pending": "A full refund has been requested through Razorpay. "
+            "Your bank may take additional time to post it.",
+            "refunded": "The full refund has been processed.",
+            "refund_required": "The full refund needs follow-up from the "
+            "organization owner. Check your TutorSlot dashboard for updates.",
+        }.get(payment_status, "No captured payment was recorded for this lesson.")
+        lesson_time = booking["starts_at"].isoformat()
+        notifications = (
+            (
+                "student",
+                booking["student_email"],
+                "Your TutorSlot lesson cancellation",
+                (
+                    f"Hello {booking['student_name']},\n\n"
+                    "Your lesson has been cancelled at your request.\n"
+                    f"Lesson time (UTC): {lesson_time}\n\n"
+                    f"{refund_note}"
+                ),
+            ),
+            (
+                "tutor",
+                booking["tutor_email"],
+                "A TutorSlot lesson was cancelled",
+                (
+                    f"Hello {booking['tutor_name']},\n\n"
+                    "The student cancelled this lesson.\n"
+                    f"Lesson time (UTC): {lesson_time}"
+                ),
+            ),
+        )
+        for recipient_role, recipient, subject, body in notifications:
+            await session.execute(
+                text("""
+                    INSERT INTO email_outbox (
+                        tutor_id, booking_id, dedupe_key, notification_type,
+                        recipient_email, subject, body
+                    )
+                    VALUES (
+                        :tutor_id, :booking_id, :dedupe_key, 'student_cancelled',
+                        :recipient_email, :subject, :body
+                    )
+                    ON CONFLICT (dedupe_key) DO NOTHING
+                    """),
+                {
+                    "tutor_id": booking["tutor_id"],
+                    "booking_id": booking_id,
+                    "dedupe_key": f"student-cancelled:{booking_id}:{recipient_role}",
+                    "recipient_email": recipient,
+                    "subject": subject,
+                    "body": body,
+                },
+            )
+        await session.commit()
+        email_result = await deliver_tutor_outbox(session, booking["tutor_id"])
+
+    return BookingCancellationResponse(
+        booking_id=booking_id,
+        booking_status="cancelled",
+        payment_status=payment_status,
+        emails_sent=email_result["sent"],
+        emails_failed=email_result["failed"],
+    )
+
+
+@router.post(
+    "/{booking_id}/student-missed",
+    response_model=BookingAttendanceResponse,
+)
+async def mark_student_missed(
+    booking_id: UUID,
+    current_user: CurrentUser = Depends(require_role("tutor")),
+    session: AsyncSession = Depends(get_db),
+):
+    result = await session.execute(
+        text("""
+            SELECT b.id, b.tutor_id, b.student_id, b.starts_at, b.ends_at,
+                   b.status, b.attendance_status,
+                   student.full_name AS student_name,
+                   student.email AS student_email,
+                   tutor_user.full_name AS tutor_name,
+                   tutor_user.email AS tutor_email
+            FROM bookings AS b
+            JOIN tutors AS tutor ON tutor.id = b.tutor_id
+            JOIN users AS tutor_user ON tutor_user.id = tutor.user_id
+            JOIN users AS student ON student.id = b.student_id
+            WHERE b.id = :booking_id
+              AND tutor.user_id = :tutor_user_id
+            FOR UPDATE OF b
+            """),
+        {"booking_id": booking_id, "tutor_user_id": current_user.id},
+    )
+    booking = result.mappings().one_or_none()
+    if booking is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Booking not found",
+        )
+    if booking["status"] != "confirmed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only confirmed lessons can be marked as missed",
+        )
+    if booking["attendance_status"] != "not_recorded":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Attendance has already been recorded",
+        )
+    if booking["ends_at"] > datetime.now(UTC):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A lesson can only be marked as missed after it ends",
+        )
+
+    await session.execute(
+        text("""
+            UPDATE bookings
+            SET attendance_status = 'student_missed',
+                updated_at = now()
+            WHERE id = :booking_id
+            """),
+        {"booking_id": booking_id},
+    )
+    lesson_time = booking["starts_at"].isoformat()
+    notifications = (
+        (
+            "student",
+            booking["student_email"],
+            "TutorSlot lesson attendance update",
+            (
+                f"Hello {booking['student_name']},\n\n"
+                "Your tutor recorded that you missed the following lesson:\n"
+                f"Lesson time (UTC): {lesson_time}\n\n"
+                "This is an attendance record only and does not change your payment "
+                "or refund. If you think this was recorded incorrectly, please "
+                "contact your tutor."
+            ),
+        ),
+        (
+            "tutor",
+            booking["tutor_email"],
+            "TutorSlot student no-show recorded",
+            (
+                f"Hello {booking['tutor_name']},\n\n"
+                "You recorded that the student missed the following lesson:\n"
+                f"Lesson time (UTC): {lesson_time}\n\n"
+                "This is an attendance record only and does not change payment "
+                "or refund."
+            ),
+        ),
+    )
+    for recipient_role, recipient, subject, body in notifications:
+        await session.execute(
+            text("""
+                INSERT INTO email_outbox (
+                    tutor_id, booking_id, dedupe_key, notification_type,
+                    recipient_email, subject, body
+                )
+                VALUES (
+                    :tutor_id, :booking_id, :dedupe_key, 'student_missed',
+                    :recipient_email, :subject, :body
+                )
+                ON CONFLICT (dedupe_key) DO NOTHING
+                """),
+            {
+                "tutor_id": booking["tutor_id"],
+                "booking_id": booking_id,
+                "dedupe_key": f"student-missed:{booking_id}:{recipient_role}",
+                "recipient_email": recipient,
+                "subject": subject,
+                "body": body,
+            },
+        )
+    await session.commit()
+
+    email_result = await deliver_tutor_outbox(session, booking["tutor_id"])
+    return BookingAttendanceResponse(
+        booking_id=booking_id,
+        attendance_status="student_missed",
+        emails_sent=email_result["sent"],
+        emails_failed=email_result["failed"],
     )

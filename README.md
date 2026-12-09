@@ -176,8 +176,9 @@ discovery requires an approved and published tutor profile. Booking confirmation
 remains controlled by the verified Razorpay webhook; a successful browser
 checkout alone does not confirm a booking. Owner suspension cancels future
 confirmed lessons, requests full refunds for captured payments, releases unpaid
-holds, and emails affected tutors and students. Other cancellation and refund
-workflows are not implemented.
+holds, and emails affected tutors and students. Students can also cancel
+confirmed lessons at least 24 hours before the start time and request a full
+refund for captured payments.
 
 Students can open a tutor card's profile view, which loads the current public
 profile from `GET /api/v1/tutors/{tutor_id}`. Tutors can use **View my profile**
@@ -209,6 +210,23 @@ SMTP_PASSWORD=...
 SMTP_STARTTLS=true
 SMTP_USE_SSL=false
 ```
+
+After a confirmed lesson ends, the tutor can select **Mark student missed** in
+the tutor dashboard. This records the attendance status on the booking, shows
+it in both dashboards, and sends email alerts to the student and tutor through
+the SMTP outbox. Attendance recording does not change payment or refund status.
+If an email cannot be delivered, the alert is retained for retry by the
+organization owner from **Tutor accounts**.
+
+Students can browse lesson history in **My lessons** using **Load older
+lessons**. They can cancel a confirmed lesson at least 24 hours before it
+starts; paid lessons trigger a full Razorpay refund request, and the student and
+tutor receive email notifications. Active unpaid booking holds can also be
+cancelled. A payment captured while a hold is being cancelled is routed to the
+refund flow. Failed refunds or emails can be retried by the organization owner.
+
+Apply pending migrations before using these features:
+`cd backend; python -m alembic upgrade head`.
 
 Student registration is available at `/register`. It sends
 `POST /api/v1/auth/register`, then signs the new student in through

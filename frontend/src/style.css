@@ -558,6 +558,11 @@ textarea {
   gap: 8px;
 }
 
+.booking-history-more {
+  justify-content: space-between;
+  margin-top: 14px;
+}
+
 .booking-actions .button {
   min-height: 36px;
   padding: 8px 11px;
@@ -620,6 +625,19 @@ textarea {
 .status-label.suspended {
   background: #fcecea;
   color: #a1443c;
+}
+
+.status-label.student-missed {
+  background: #fff0e5;
+  color: #9c5429;
+}
+
+.booking-attendance {
+  flex-basis: 100%;
+  margin: 0;
+  color: #8b671d;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .booking-cancellation {

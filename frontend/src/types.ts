@@ -43,6 +43,7 @@ export interface Booking {
   hourly_rate_paise: number;
   amount_due_paise: number;
   status: "pending_payment" | "confirmed" | "expired" | "cancelled";
+  attendance_status: "not_recorded" | "student_missed";
   payment_status:
     | "unpaid"
     | "order_created"
@@ -57,6 +58,7 @@ export interface Booking {
 
 export interface BookingList {
   bookings: Booking[];
+  total: number;
 }
 
 export interface PaymentOrder {
